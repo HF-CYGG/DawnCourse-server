@@ -1,4 +1,4 @@
-<!-- 文件说明：Dawn Course 服务端运维后台首页，负责承载导航、页面区块、运维模块入口与主要操作按钮。 -->
+<!-- 文件说明：Dawn Course 服务端运维后台首页，承载左侧导航、六大运维模块页面与登录 / 弹层结构。视觉遵循苹果 HIG 极简取向。 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
   <head>
@@ -12,26 +12,35 @@
     <div class="app-wrapper">
       <aside class="sidebar" id="adminSidebar">
         <div class="sidebar-header">
-          <h1>Dawn Course 运维后台</h1>
+          <span class="sidebar-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          </span>
+          <span class="sidebar-title">Dawn Course</span>
         </div>
-        <nav class="sidebar-nav">
-          <div class="nav-item active" data-target="page-dashboard">
-            总览监控
+        <nav class="sidebar-nav" aria-label="模块导航">
+          <div class="nav-item active" data-target="page-dashboard" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>总览监控</span>
           </div>
-          <div class="nav-item" data-target="page-scripts">
-            脚本发布
+          <div class="nav-item" data-target="page-scripts" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8l-4 4 4 4"/><path d="M16 8l4 4-4 4"/><path d="M13 5l-2 14"/></svg>
+            <span>脚本发布</span>
           </div>
-          <div class="nav-item" data-target="page-repair-issues">
-            修复问题
+          <div class="nav-item" data-target="page-repair-issues" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5 5a1.5 1.5 0 0 0 2 2l5-5a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2 2.3-2.3z"/></svg>
+            <span>修复问题</span>
           </div>
-          <div class="nav-item" data-target="page-config">
-            模型配置
+          <div class="nav-item" data-target="page-config" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.4"/><circle cx="9" cy="17" r="2.4"/></svg>
+            <span>模型配置</span>
           </div>
-          <div class="nav-item" data-target="page-users">
-            账号管理
+          <div class="nav-item" data-target="page-users" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg>
+            <span>账号管理</span>
           </div>
-          <div class="nav-item" data-target="page-runtime-logs">
-            运行日志
+          <div class="nav-item" data-target="page-runtime-logs" role="button" tabindex="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+            <span>运行日志</span>
           </div>
         </nav>
         <div class="sidebar-footer">
@@ -50,8 +59,10 @@
             aria-controls="adminSidebar"
             aria-expanded="false"
             title="导航"
-          >&#9776;</button>
-          <div>
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+          <div class="header-titles">
             <h2 id="pageTitle">总览监控</h2>
             <div class="meta" id="headerMeta">等待数据…</div>
             <div class="meta refresh-status" id="pageRefreshStatus">刷新状态：等待首次刷新</div>
@@ -64,7 +75,7 @@
         <main class="container">
           <div id="page-dashboard" class="page-section active">
             <section class="mb-24">
-              <div class="grid cards" id="summaryCards"></div>
+              <div class="card-groups" id="summaryCards"></div>
             </section>
             <section class="mb-24">
               <div class="overview-banner" id="dashboardSummaryPanel">等待数据…</div>
@@ -89,7 +100,7 @@
               </div>
             </section>
             <section class="split">
-              <div>
+              <div class="panel">
                 <h3 class="section-title">学校维度统计</h3>
                 <div class="section-meta" id="schoolTableMeta">等待数据…</div>
                 <div class="table-shell">
@@ -113,7 +124,7 @@
                   </table>
                 </div>
               </div>
-              <div>
+              <div class="panel">
                 <h3 class="section-title">最近失败</h3>
                 <div class="section-meta" id="failureTableMeta">等待数据…</div>
                 <div class="failure-summary" id="failureSummary"></div>
@@ -133,7 +144,7 @@
                 </div>
               </div>
             </section>
-            <section>
+            <section class="panel">
               <h3 class="section-title">客户端脚本拉取统计（按脚本）</h3>
               <div class="section-meta" id="pullScriptTableMeta">等待数据…</div>
               <div class="table-shell">
@@ -329,7 +340,7 @@
 
             <div class="script-ops-view active" data-script-panel="release">
               <section class="mb-24"><div class="grid cards" id="scriptSummaryCards"></div></section>
-              <section class="mb-24"><div class="overview-banner" id="scriptReleaseGuide">等待脚本发布数据…</div></section>
+              <section class="mb-24"><div class="context-strip" id="scriptReleaseGuide">等待脚本发布数据…</div></section>
               <section class="filter-bar mb-24">
                 <div class="filters">
                   <div class="filter"><label>教务系统</label><select id="releaseFilterSystem"><option value="">全部</option></select></div>
@@ -339,12 +350,12 @@
                   <div class="filter"><label>验证</label><select id="releaseFilterValidation"><option value="">全部</option><option value="passed">已通过</option><option value="failed">未通过</option><option value="pending">待验证</option></select></div>
                 </div>
               </section>
-              <section class="mb-24">
+              <section class="mb-24 panel">
                 <h3 class="section-title">脚本发布轨道</h3>
                 <div class="section-meta" id="scriptReleaseMeta">等待数据…</div>
                 <div class="table-shell">
                   <table class="table table-wide table-script-release" id="scriptTable">
-                    <thead><tr><th>ScriptKey</th><th>作用域</th><th>版本</th><th>阶段</th><th>验证</th><th>灰度</th><th>客户端激活</th><th>更新时间</th><th>操作</th></tr></thead>
+                    <thead><tr><th>脚本</th><th>版本</th><th>阶段</th><th>验证</th><th>灰度 / 激活</th><th class="col-actions">操作</th></tr></thead>
                     <tbody></tbody>
                   </table>
                 </div>
@@ -355,21 +366,30 @@
               <section class="script-upload-layout mb-24">
                 <form id="scriptUploadForm" class="config-group script-upload-form">
                   <h3>上传候选脚本</h3>
-                  <div class="config-row"><label>JavaScript 文件</label><input id="scriptUploadFile" type="file" accept=".js,text/javascript" required></div>
-                  <div class="config-row"><label>脚本名称</label><input id="scriptUploadName" type="text" readonly required></div>
-                  <div class="config-row"><label>类别</label><select id="scriptUploadCategory"><option value="parsers">解析器</option><option value="js">WebView 脚本</option></select></div>
-                  <div class="config-row"><label>目标类型</label><select id="scriptUploadTarget"><option value="parser">parser</option><option value="navigation">navigation</option><option value="term_extractor">term_extractor</option></select></div>
-                  <div class="config-row"><label>作用域</label><select id="scriptUploadScopeKind"><option value="system">系统通用</option><option value="school">学校专属</option></select></div>
-                  <div class="config-row"><label>作用域 ID</label><input id="scriptUploadScopeId" type="text" placeholder="如 ZF 或学校 ID" required></div>
-                  <div class="config-row"><label>教务系统</label><select id="scriptUploadSystem"><option value="ZF">正方</option><option value="QIANGZHI">强智</option><option value="KINGOSOFT">青果</option><option value="QIDI">起迪</option><option value="UNKNOWN">未知</option></select></div>
-                  <div class="config-row"><label>变更说明</label><textarea id="scriptUploadChangelog" maxlength="2000" required></textarea></div>
-                  <div class="config-row web-validation-field"><label>测试学校</label><input id="scriptUploadTestSchool" type="text"></div>
-                  <div class="config-row web-validation-field"><label>页面阶段</label><input id="scriptUploadPageStage" type="text" placeholder="如 login / timetable"></div>
-                  <div class="config-row web-validation-field"><label>人工验证结果</label><textarea id="scriptUploadManualResult"></textarea></div>
-                  <div class="config-row web-validation-field"><label>确认通过</label><label class="check-line"><input id="scriptUploadManualPassed" type="checkbox"> 已在测试学校验证</label></div>
+                  <div class="form-section">
+                    <h4>① 文件与命名</h4>
+                    <div class="config-row"><label>JavaScript 文件</label><input id="scriptUploadFile" type="file" accept=".js,text/javascript" required></div>
+                    <div class="config-row"><label>脚本名称</label><input id="scriptUploadName" type="text" readonly required></div>
+                  </div>
+                  <div class="form-section">
+                    <h4>② 归类与作用域</h4>
+                    <div class="config-row"><label>类别</label><select id="scriptUploadCategory"><option value="parsers">解析器</option><option value="js">WebView 脚本</option></select></div>
+                    <div class="config-row"><label>目标类型</label><select id="scriptUploadTarget"><option value="parser">parser</option><option value="navigation">navigation</option><option value="term_extractor">term_extractor</option></select></div>
+                    <div class="config-row"><label>作用域</label><select id="scriptUploadScopeKind"><option value="system">系统通用</option><option value="school">学校专属</option></select></div>
+                    <div class="config-row"><label>作用域 ID</label><input id="scriptUploadScopeId" type="text" placeholder="如 ZF 或学校 ID" required></div>
+                    <div class="config-row"><label>教务系统</label><select id="scriptUploadSystem"><option value="ZF">正方</option><option value="QIANGZHI">强智</option><option value="KINGOSOFT">青果</option><option value="QIDI">起迪</option><option value="UNKNOWN">未知</option></select></div>
+                  </div>
+                  <div class="form-section">
+                    <h4>③ 变更说明与网页验证</h4>
+                    <div class="config-row"><label>变更说明</label><textarea id="scriptUploadChangelog" maxlength="2000" required></textarea></div>
+                    <div class="config-row web-validation-field"><label>测试学校</label><input id="scriptUploadTestSchool" type="text"></div>
+                    <div class="config-row web-validation-field"><label>页面阶段</label><input id="scriptUploadPageStage" type="text" placeholder="如 login / timetable"></div>
+                    <div class="config-row web-validation-field"><label>人工验证结果</label><textarea id="scriptUploadManualResult"></textarea></div>
+                    <div class="config-row web-validation-field"><label>确认通过</label><label class="check-line"><input id="scriptUploadManualPassed" type="checkbox"> 已在测试学校验证</label></div>
+                  </div>
                   <div class="config-actions"><span class="muted" id="scriptUploadStatus">仅接受 UTF-8 .js，最大 256 KiB</span><button class="btn" id="scriptUploadSubmit" type="submit">验证并创建候选</button></div>
                 </form>
-                <div>
+                <div class="panel">
                   <h3 class="section-title">未匹配学校</h3>
                   <div class="section-meta" id="unmatchedSchoolMeta">等待数据…</div>
                   <div class="table-shell">
@@ -392,79 +412,55 @@
                   <div class="filter"><label>失败类型</label><select id="scriptFilterFailureType"></select></div>
                 </div>
               </section>
-              <section class="mb-24">
-                <h3 class="section-title">客户端实际激活</h3>
-                <div class="section-meta" id="activationMetricMeta">等待数据…</div>
-                <div class="table-shell"><table class="table table-wide" id="activationMetricTable"><thead><tr><th>日期</th><th>Release</th><th>学校 / 系统</th><th>事件</th><th>错误码</th><th>次数</th><th>最近上报</th></tr></thead><tbody></tbody></table></div>
-              </section>
-              <section class="mb-24">
-                <h3 class="section-title">脚本解析统计</h3><div class="meta" id="scriptAnalyticsMeta">等待数据...</div>
-                <div class="table-shell"><table class="table table-wide table-script-analytics" id="scriptAnalyticsTable"><thead><tr><th>脚本</th><th>成功</th><th>失败</th><th>成功率</th><th>系统分布</th><th>失败原因</th><th>未知占比</th><th>最近更新</th></tr></thead><tbody></tbody></table></div>
-              </section>
+              <div class="segmented-control mb-24" id="activationTabs" role="tablist" aria-label="激活统计视图">
+                <button class="segment active" type="button" data-activation-view="activation">客户端激活</button>
+                <button class="segment" type="button" data-activation-view="analytics">脚本解析统计</button>
+              </div>
+              <div class="activation-view active" data-activation-panel="activation">
+                <section class="mb-24 panel">
+                  <h3 class="section-title">客户端实际激活</h3>
+                  <div class="section-meta" id="activationMetricMeta">等待数据…</div>
+                  <div class="table-shell"><table class="table table-wide" id="activationMetricTable"><thead><tr><th>日期</th><th>Release</th><th>学校 / 系统</th><th>事件</th><th>错误码</th><th>次数</th><th>最近上报</th></tr></thead><tbody></tbody></table></div>
+                </section>
+              </div>
+              <div class="activation-view" data-activation-panel="analytics">
+                <section class="mb-24 panel">
+                  <h3 class="section-title">脚本解析统计</h3><div class="section-meta" id="scriptAnalyticsMeta">等待数据...</div>
+                  <div class="table-shell"><table class="table table-wide table-script-analytics" id="scriptAnalyticsTable"><thead><tr><th>脚本</th><th>成功</th><th>失败</th><th>成功率</th><th>系统分布</th><th>失败原因</th><th>未知占比</th><th>最近更新</th></tr></thead><tbody></tbody></table></div>
+                </section>
+              </div>
             </div>
           </div>
 
           <div id="page-repair-issues" class="page-section">
-            <section class="mb-24">
+            <section class="mb-24 panel">
               <h3 class="section-title">修复问题列表</h3>
-              <div class="muted mb-24" id="repairIssueMeta">等待加载...</div>
+              <div class="section-meta" id="repairIssueMeta">等待加载...</div>
               <div class="table-shell">
                 <table class="table table-wide table-repair-issues" id="repairIssueTable">
                   <thead>
                     <tr>
-                      <th>问题编号</th>
-                      <th>学校</th>
-                      <th>系统</th>
-                      <th>脚本</th>
-                      <th>版本</th>
+                      <th>问题 / 学校</th>
+                      <th>系统 / 脚本</th>
                       <th>失败类型</th>
-                      <th>样本</th>
-                      <th>用户</th>
+                      <th>样本 / 用户</th>
                       <th>状态</th>
                       <th>最近出现</th>
-                      <th>操作</th>
+                      <th class="col-actions">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
                 </table>
               </div>
             </section>
-            <section class="mb-24">
-              <h3 class="section-title">修复问题详情</h3>
-              <div class="filter-bar mb-24">
-                <div class="filters">
-                  <div class="filter">
-                    <label>当前问题</label>
-                    <input id="repairIssueSelected" type="text" readonly placeholder="尚未选择">
-                  </div>
-                  <div class="filter">
-                    <label>日志阶段</label>
-                    <select id="repairIssueLogStage">
-                      <option value="">全部阶段</option>
-                      <option value="REPORT_RECEIVED">REPORT_RECEIVED</option>
-                      <option value="ISSUE_MERGED">ISSUE_MERGED</option>
-                      <option value="QUEUED">QUEUED</option>
-                      <option value="REPLAY_RUNNING">REPLAY_RUNNING</option>
-                      <option value="REPLAY_RESULT">REPLAY_RESULT</option>
-                      <option value="CANDIDATE_TEST_RUNNING">CANDIDATE_TEST_RUNNING</option>
-                      <option value="CANDIDATE_TEST_RESULT">CANDIDATE_TEST_RESULT</option>
-                      <option value="PENDING_RELEASE">PENDING_RELEASE</option>
-                      <option value="PUBLISHED">PUBLISHED</option>
-                      <option value="ROLLED_BACK">ROLLED_BACK</option>
-                      <option value="DISABLED">DISABLED</option>
-                    </select>
-                  </div>
-                  <div class="filter">
-                    <label>日志级别</label>
-                    <select id="repairIssueLogLevel">
-                      <option value="">全部级别</option>
-                      <option value="info">info</option>
-                      <option value="warning">warning</option>
-                      <option value="error">error</option>
-                    </select>
-                  </div>
+            <section class="mb-24 panel">
+              <div class="detail-header">
+                <div class="detail-header-info">
+                  <div class="detail-kicker">修复问题详情</div>
+                  <input id="repairIssueSelected" type="text" readonly placeholder="尚未选择" class="detail-title-input">
+                  <div class="meta" id="repairIssueDetailMeta">选择一条修复问题后查看详情。</div>
                 </div>
-                <div class="actions">
+                <div class="detail-header-actions">
                   <label class="checkbox-inline">
                     <input id="repairIssueAutoRefresh" type="checkbox" checked>
                     自动刷新
@@ -487,44 +483,94 @@
                   </div>
                 </div>
               </div>
-              <div class="refresh-rule-banner mb-24" id="repairIssueRefreshRule">
-                自动刷新开启后，仅会静默刷新当前选中的修复问题、时间线与日志；手动刷新只执行一次，并保留当前选中项、日志筛选、自动滚动与自动换行设置。
+
+              <div class="empty-state" id="repairIssueEmptyState">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/></svg>
+                <p>从上方列表选择一条修复问题查看详情</p>
               </div>
-              <div class="muted mb-24" id="repairIssueDetailMeta">选择一条修复问题后查看详情。</div>
-              <div class="repair-overview-grid mb-24" id="repairIssueOverviewGrid">
-                <div class="card repair-summary-card">
-                  <h4>问题概览</h4>
-                  <div class="muted">选择修复问题后展示学校、脚本版本、失败类型与来源等上下文。</div>
+
+              <div id="repairIssueDetailBody" class="hidden">
+                <div class="segmented-control mb-24" id="repairDetailTabs" role="tablist" aria-label="修复详情视图">
+                  <button class="segment active" type="button" data-repair-view="overview">概览</button>
+                  <button class="segment" type="button" data-repair-view="progress">进度</button>
+                  <button class="segment" type="button" data-repair-view="timeline">时间线</button>
+                  <button class="segment" type="button" data-repair-view="log">日志</button>
                 </div>
-                <div class="card repair-summary-card">
-                  <h4>模型与发布状态</h4>
-                  <div class="muted">这里会展示模型 1、模型 2、候选验证和待发布状态。</div>
-                </div>
-                <div class="card repair-summary-card">
-                  <h4>失败原因</h4>
-                  <div class="muted">这里会展示最近失败原因、状态码、错误码与耗时信息。</div>
-                </div>
-              </div>
-              <div class="card repair-progress mb-24" id="repairIssueProgressCard">
-                <div class="repair-progress-header">
-                  <div class="repair-progress-title">
-                    <span class="badge" id="repairIssueProgressStageBadge">-</span>
-                    <span class="muted" id="repairIssueProgressHint">选择修复问题后展示处理进度</span>
+
+                <div class="repair-panel active" data-repair-panel="overview">
+                  <div class="refresh-rule-banner mb-24" id="repairIssueRefreshRule">
+                    自动刷新开启后，仅会静默刷新当前选中的修复问题、时间线与日志；手动刷新只执行一次，并保留当前选中项、日志筛选、自动滚动与自动换行设置。
                   </div>
-                  <div class="repair-progress-metrics" id="repairIssueProgressMetrics"></div>
+                  <div class="repair-overview-grid" id="repairIssueOverviewGrid">
+                    <div class="card repair-summary-card">
+                      <h4>问题概览</h4>
+                      <div class="muted">选择修复问题后展示学校、脚本版本、失败类型与来源等上下文。</div>
+                    </div>
+                    <div class="card repair-summary-card">
+                      <h4>模型与发布状态</h4>
+                      <div class="muted">这里会展示模型 1、模型 2、候选验证和待发布状态。</div>
+                    </div>
+                    <div class="card repair-summary-card">
+                      <h4>失败原因</h4>
+                      <div class="muted">这里会展示最近失败原因、状态码、错误码与耗时信息。</div>
+                    </div>
+                  </div>
                 </div>
-                <div class="repair-progress-steps" id="repairIssueProgressSteps"></div>
-              </div>
-              <section class="split">
-                <div>
-                  <h3 class="section-title">阶段时间线</h3>
+
+                <div class="repair-panel" data-repair-panel="progress">
+                  <div class="card repair-progress" id="repairIssueProgressCard">
+                    <div class="repair-progress-header">
+                      <div class="repair-progress-title">
+                        <span class="badge" id="repairIssueProgressStageBadge">-</span>
+                        <span class="muted" id="repairIssueProgressHint">选择修复问题后展示处理进度</span>
+                      </div>
+                      <div class="repair-progress-metrics" id="repairIssueProgressMetrics"></div>
+                    </div>
+                    <div class="repair-progress-steps" id="repairIssueProgressSteps"></div>
+                  </div>
+                </div>
+
+                <div class="repair-panel" data-repair-panel="timeline">
                   <div class="timeline-list" id="repairIssueTimelineList"></div>
-                  <div class="code-shell">
-                    <pre class="code-block code-block-wide" id="repairIssueTimeline">暂无时间线</pre>
-                  </div>
+                  <details class="plaintext-fallback">
+                    <summary>纯文本（可复制）</summary>
+                    <div class="code-shell">
+                      <pre class="code-block code-block-wide" id="repairIssueTimeline">暂无时间线</pre>
+                    </div>
+                  </details>
                 </div>
-                <div>
-                  <h3 class="section-title">步骤日志</h3>
+
+                <div class="repair-panel" data-repair-panel="log">
+                  <div class="filter-bar mb-24">
+                    <div class="filters">
+                      <div class="filter">
+                        <label>日志阶段</label>
+                        <select id="repairIssueLogStage">
+                          <option value="">全部阶段</option>
+                          <option value="REPORT_RECEIVED">REPORT_RECEIVED</option>
+                          <option value="ISSUE_MERGED">ISSUE_MERGED</option>
+                          <option value="QUEUED">QUEUED</option>
+                          <option value="REPLAY_RUNNING">REPLAY_RUNNING</option>
+                          <option value="REPLAY_RESULT">REPLAY_RESULT</option>
+                          <option value="CANDIDATE_TEST_RUNNING">CANDIDATE_TEST_RUNNING</option>
+                          <option value="CANDIDATE_TEST_RESULT">CANDIDATE_TEST_RESULT</option>
+                          <option value="PENDING_RELEASE">PENDING_RELEASE</option>
+                          <option value="PUBLISHED">PUBLISHED</option>
+                          <option value="ROLLED_BACK">ROLLED_BACK</option>
+                          <option value="DISABLED">DISABLED</option>
+                        </select>
+                      </div>
+                      <div class="filter">
+                        <label>日志级别</label>
+                        <select id="repairIssueLogLevel">
+                          <option value="">全部级别</option>
+                          <option value="info">info</option>
+                          <option value="warning">warning</option>
+                          <option value="error">error</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
                   <div class="log-toolbar">
                     <input id="repairIssueLogSearch" class="log-search" type="text" placeholder="搜索日志（关键词/阶段/来源/操作者）">
                     <button class="btn secondary compact" id="repairIssueClearSearchBtn" type="button">清空搜索</button>
@@ -536,11 +582,14 @@
                   </div>
                   <div class="muted mb-24" id="repairIssueLogSummary">选择修复问题后展示当前筛选结果、自动刷新与自动滚动状态。</div>
                   <div class="log-table" id="repairIssueLogTable"></div>
-                  <div class="code-shell">
-                    <pre class="code-block code-block-wide" id="repairIssueDetail">选择一条修复问题后查看日志。</pre>
-                  </div>
+                  <details class="plaintext-fallback">
+                    <summary>纯文本（可复制）</summary>
+                    <div class="code-shell">
+                      <pre class="code-block code-block-wide" id="repairIssueDetail">选择一条修复问题后查看日志。</pre>
+                    </div>
+                  </details>
                 </div>
-              </section>
+              </div>
             </section>
           </div>
 
@@ -556,7 +605,7 @@
                 <div class="muted user-create-tip">建议：使用专属运维账号，避免多人共用 admin。</div>
               </div>
             </section>
-            <section class="mb-24">
+            <section class="mb-24 panel">
               <div class="user-list-header">
                 <h3 class="section-title">运维账号列表</h3>
                 <div class="user-stats" id="userStats"></div>
@@ -613,7 +662,7 @@
             <section class="mb-24">
               <div class="info-callout" id="runtimeLogCallout">等待日志数据…</div>
             </section>
-            <section>
+            <section class="panel">
               <h3 class="section-title">服务端运行日志</h3>
               <div class="log-meta muted" id="runtimeLogMeta">等待加载…</div>
               <div class="code-shell">

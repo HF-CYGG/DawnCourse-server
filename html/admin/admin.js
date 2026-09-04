@@ -520,6 +520,9 @@ function normalizeRepairIssueRecord(item) {
     scriptRepairWorkflowDescription: `${pickDefinedValue(info.scriptRepairWorkflowDescription, info.script_repair_workflow_description) || describeScriptRepairWorkflow(workflow)}`,
     failureType: `${pickDefinedValue(info.failureType, info.failure_type) || "unknown"}`,
     autoRepairBlockedReason: `${pickDefinedValue(info.autoRepairBlockedReason, info.auto_repair_blocked_reason) || ""}`,
+    autoRepairState: `${pickDefinedValue(info.autoRepairState, info.auto_repair_state) || "enabled"}`,
+    repairAttemptCount: Number(pickDefinedValue(info.repairAttemptCount, info.repair_attempt_count) || 0),
+    nextRepairAt: pickDefinedValue(info.nextRepairAt, info.next_repair_at) || null,
     sampleCount: Number(pickDefinedValue(info.sampleCount, info.sample_count) || 0),
     userCount: Number(pickDefinedValue(info.userCount, info.user_count) || 0),
     priority: `${pickDefinedValue(info.priority) || "P2"}`,
@@ -641,6 +644,31 @@ function getAutoRepairBlockedReason(issue) {
   const failureType = (info.failureType || "").toLowerCase();
   if (failureType === "login_or_captcha" || failureType === "non_timetable_page") {
     return "该失败类型不适合自动修脚本";
+  }
+  return "";
+}
+
+/**
+ * 描述自动修复的限流状态。
+ *
+ * 触发是事件驱动的，一个修不好的问题在补上退避与次数上限之后会「安静下来」；
+ * 没有这行提示，管理员只会看到「怎么最近不修了」而找不到原因。
+ */
+function describeAutoRepairThrottle(info) {
+  const state = (info.autoRepairState || "enabled").trim();
+  const attempts = Number(info.repairAttemptCount || 0);
+  if (state === "needs_human") {
+    return attempts > 0
+      ? `自动修复已连续失败 ${attempts} 次并转人工，不再自动触发（可用「立即修复」强制重跑）`
+      : "已转人工处理，不再自动触发（可用「立即修复」强制重跑）";
+  }
+  if (state === "backoff" && info.nextRepairAt) {
+    const next = new Date(info.nextRepairAt);
+    if (!Number.isNaN(next.getTime())) {
+      return next.getTime() > Date.now()
+        ? `已失败 ${attempts} 次，退避至 ${formatTime(info.nextRepairAt)} 后才会再自动触发`
+        : `已失败 ${attempts} 次，退避窗口已过，下次上报即可再触发`;
+    }
   }
   return "";
 }
@@ -3165,7 +3193,9 @@ function renderScriptsTable(list) {
       const validationStatus = String(item.validationStatus || "pending");
       const validationTone = validationStatus === "passed" ? "success" : validationStatus === "failed" ? "danger" : "warning";
       const activation = item.activation || {};
-      const canPublish = stage === "pending" && validationStatus === "passed";
+      // no_baseline = 沙箱验证通过，但该脚本没有任何黄金用例可做回归。
+      // 允许发布，但下面会额外弹一次确认，并把 acknowledgeNoBaseline 传给后端。
+      const canPublish = stage === "pending" && (validationStatus === "passed" || validationStatus === "no_baseline");
       const canRollback = Boolean(item.rollbackAvailable) && ["active", "canary"].includes(stage);
       const canDisable = ["active", "canary"].includes(stage);
       const scopeText = item.scopeKind === "school"
@@ -3189,7 +3219,10 @@ function renderScriptsTable(list) {
             <div class="cell-sub">${escapeHtml(item.status || "-")}</div>
             <div class="cell-sub">${escapeHtml(formatTime(meta.updatedAt))} · ${escapeHtml(meta.appliedBy || "-")}</div>
           </td>
-          <td><span class="badge ${validationTone}">${escapeHtml(validationStatus)}</span></td>
+          <td>
+            <span class="badge ${validationTone}">${escapeHtml(validationStatus)}</span>
+            ${validationStatus === "no_baseline" ? `<div class="cell-sub">未经回归验证（无黄金用例）</div>` : ""}
+          </td>
           <td>
             <div class="cell-main">${Number(item.rolloutPercent || 0)}%${stage === "pending" ? ` <input class="rollout-input" type="number" min="1" max="99" value="10" aria-label="灰度比例">` : ""}</div>
             <div class="cell-sub">激活 ${formatCount(activation.activated || 0)} · 试跑 ${formatCount(activation.trialPassed || 0)} / 隔离 ${formatCount(activation.quarantined || 0)} / 回滚 ${formatCount(activation.rolledBack || 0)}</div>
@@ -3369,16 +3402,24 @@ if (scriptTableBody) {
         showToast("error", "灰度比例无效", "请输入 1–99 的整数");
         return;
       }
+      const noBaseline = String(release.validationStatus || "") === "no_baseline";
       try {
         await withButtonLoading(btn, "发布中...", async () => {
           const confirmed = await confirmReleaseOperation(
             releaseId,
             `确认${modeLabel}`,
-            `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。`,
+            noBaseline
+              ? `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。该候选没有任何黄金用例可做回归验证，只通过了当前问题样本的测试，请确认已人工核对。`
+              : `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。`,
             `确认${modeLabel}`
           );
           if (!confirmed) return;
-          const json = await postWithAuth("/api/v1/admin/scripts/releases", { releaseId, releaseStage, rolloutPercent });
+          const json = await postWithAuth("/api/v1/admin/scripts/releases", {
+            releaseId,
+            releaseStage,
+            rolloutPercent,
+            acknowledgeNoBaseline: noBaseline
+          });
           if (json.code === 200) {
             showToast("info", "发布成功", `${releaseId} -> ${modeLabel}`);
             await loadScriptsPage();
@@ -4463,11 +4504,13 @@ function renderRepairProgress(issue, timelineItems) {
     const currentDisplay = buildRepairTraceDisplay(currentEntry);
     const operationalTitle = resolveCurrentOperationalTitle(stage, currentEntry);
     repairIssueProgressStageBadge.textContent = `${operationalTitle} · ${info.status || "open"}`;
-    repairIssueProgressHint.textContent = blockedReason
+    const throttleHint = describeAutoRepairThrottle(info);
+    const baseHint = blockedReason
       ? `进度 ${percent}% · 修复耗时 ${durationText} · 当前动作：${blockedReason}`
       : currentDisplay.title
       ? `进度 ${percent}% · 修复耗时 ${durationText} · 当前动作：${currentDisplay.title}`
       : `进度 ${percent}% · 修复耗时 ${durationText}`;
+    repairIssueProgressHint.textContent = throttleHint ? `${baseHint} · ${throttleHint}` : baseHint;
   }
 
   repairIssueProgressMetrics.innerHTML = [
@@ -4867,6 +4910,7 @@ async function retryRepairIssueFromAdmin(issueId) {
   showToast("info", "已触发重试", "失败样本已重新进入修复队列");
   await loadRepairIssuesPage();
   await loadRepairIssueDetail(issueId);
+  if (result.data?.jobId) pollRepairJob(result.data.jobId, issueId);
 }
 
 async function forceRepairIssueFromAdmin(issueId) {
@@ -4891,9 +4935,73 @@ async function forceRepairIssueFromAdmin(issueId) {
   if (result.code !== 200) {
     throw new Error(result.msg || "立即修复失败");
   }
-  showToast("info", "已触发立即修复", "该修复问题已直接进入修复流水线，并忽略最小样本数限制");
+  const jobId = result.data?.jobId || "";
+  showToast(
+    "info",
+    "已触发立即修复",
+    jobId ? `修复作业 ${jobId} 已入队，进度将实时刷新` : "该修复问题已直接进入修复流水线，并忽略最小样本数限制"
+  );
   await loadRepairIssuesPage();
   await loadRepairIssueDetail(issueId);
+  // 接口现在立即返回 jobId，不再同步等待整条修复链路（此前 nginx 为它单独放宽到 3600s 超时）。
+  // 这里改为轮询作业状态并同步刷新时间线，让管理员能看到逐阶段推进。
+  if (jobId) pollRepairJob(jobId, issueId);
+}
+
+/** 正在轮询的修复作业，避免同一作业被重复轮询。 */
+const activeRepairJobPolls = new Map();
+
+/**
+ * 轮询修复作业直到终态。
+ *
+ * 单次修复可能跑几分钟（多轮生成 + 沙箱验证），因此轮询间隔随时间递增，
+ * 并设置总时长上限，避免页面长期挂着一个永不结束的定时器。
+ */
+function pollRepairJob(jobId, issueId) {
+  if (activeRepairJobPolls.has(jobId)) return;
+  const startedAt = Date.now();
+  const maxDurationMs = 15 * 60 * 1000;
+  let delay = 2000;
+
+  const tick = async () => {
+    try {
+      const res = await fetchWithAuth(`/api/v1/admin/repair/jobs/${encodeURIComponent(jobId)}`);
+      if (res.code !== 200) throw new Error(res.msg || "作业状态查询失败");
+      const job = res.data || {};
+
+      // 只有当前正在查看同一个 issue 时才刷新详情，避免打断管理员已经切走的视图
+      if (activeRepairIssueId === issueId) {
+        await loadRepairIssueDetail(issueId);
+      }
+
+      if (job.done) {
+        activeRepairJobPolls.delete(jobId);
+        if (job.status === "completed") {
+          showToast("success", "修复作业完成", `已产出待审候选，共迭代 ${job.round || 1} 轮`);
+        } else if (job.status === "waiting") {
+          showToast("warning", "修复作业等待中", "样本数未达阈值，作业已挂起");
+        } else {
+          showToast("error", "修复作业失败", job.errorSummary || "详见问题时间线");
+        }
+        await loadRepairIssuesPage();
+        return;
+      }
+
+      if (Date.now() - startedAt > maxDurationMs) {
+        activeRepairJobPolls.delete(jobId);
+        showToast("warning", "已停止跟踪", `作业 ${jobId} 仍在运行，请稍后手动刷新查看结果`);
+        return;
+      }
+
+      delay = Math.min(delay * 1.5, 15000);
+      activeRepairJobPolls.set(jobId, setTimeout(tick, delay));
+    } catch (err) {
+      activeRepairJobPolls.delete(jobId);
+      showToast("error", "作业状态查询失败", err?.message || "网络错误");
+    }
+  };
+
+  activeRepairJobPolls.set(jobId, setTimeout(tick, delay));
 }
 
 async function deleteRepairIssueFromAdmin(issueId) {

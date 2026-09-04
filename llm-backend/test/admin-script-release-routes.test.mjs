@@ -48,7 +48,23 @@ test("灰度发布按 releaseId 透传 1 到 99 的比例", async () => {
   });
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(records.publish[0], ["rel-a", "canary", 10, "tester"]);
+  // 第 5 个参数是发布依赖：acknowledgeNoBaseline 用于放行「沙箱通过但无回归基线」的候选，
+  // 未显式确认时必须是 false，避免未验证的候选被直接发布。
+  assert.deepEqual(records.publish[0], ["rel-a", "canary", 10, "tester", { acknowledgeNoBaseline: false }]);
+  await app.close();
+});
+
+test("确认无回归基线后才把 acknowledgeNoBaseline 传给发布服务", async () => {
+  const records = { publish: [], rollback: [], disable: [], upload: [], revalidate: [] };
+  const app = await createApp(records);
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/admin/scripts/releases",
+    payload: { releaseId: "rel-a", releaseStage: "canary", rolloutPercent: 10, acknowledgeNoBaseline: true }
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(records.publish[0], ["rel-a", "canary", 10, "tester", { acknowledgeNoBaseline: true }]);
   await app.close();
 });
 

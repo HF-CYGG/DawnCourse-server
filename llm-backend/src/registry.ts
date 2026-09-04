@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FastifyInstance } from "fastify";
 import { config } from "./config.js";
-import { query } from "./db.js";
+import { query, withTx } from "./db.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
 import { log } from "./log.js";
 import { getManifestPublicBaseUrl } from "./runtimeConfig.js";
@@ -133,6 +133,14 @@ export async function createPendingRelease(input: {
   actor?: string;
   schoolId?: string;
   schoolSystemType?: string;
+  /**
+   * 回归验证结论。
+   *
+   * 旧实现把 validation_status 硬编码为 'passed'，而 publishScriptRelease 正是靠这个字段放行发布——
+   * 于是「没有任何回归用例可跑」也会被记成已验证。现在无黄金用例时传 'no_baseline'，
+   * 由管理端在发布前二次确认。
+   */
+  validationStatus?: "passed" | "no_baseline";
 }): Promise<string> {
   const legacyScope = buildScriptReleaseScope({
     name: input.name,
@@ -147,57 +155,138 @@ export async function createPendingRelease(input: {
     schoolIds: legacyScope.schoolIds
   });
   const key = buildScriptKey(scope);
-  const latest = await query<{ version: number }>("SELECT COALESCE(MAX(version),0) AS version FROM script_artifacts WHERE script_key = $1", [key]);
-  const nextVersion = Number(latest.rows[0]?.version || 0) + 1;
-  const releaseId = id("rel");
   const hash = sha256(input.content);
   const signature = signContent(input.content);
-  await query(
-    `INSERT INTO script_artifacts(script_id,script_key,target_type,category,name,version,release_id,content,content_sha256,signature,parent_release_id,test_report_id,provenance,created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)`,
-    [
-      input.scriptId,
-      key,
-      input.targetType,
-      input.category,
-      input.name,
-      nextVersion,
-      releaseId,
-      input.content,
-      hash,
-      signature,
-      input.parentReleaseId || null,
-      input.testReportId || null,
-      JSON.stringify({ issueId: input.issueId, generatedBy: "repair-orchestrator" }),
-      input.actor || "system"
-    ]
-  );
-  await query(
-    `INSERT INTO script_releases(release_id,script_id,script_key,target_type,category,name,version,release_stage,channel,status,rollout_percent,
-       school_system_types_json,school_ids_json,scope_kind,scope_id,school_system_type,validation_status,changelog,parent_release_id,issue_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending','pending','enabled',0,$8::jsonb,$9::jsonb,$10,$11,$12,'passed',$13,$14,$15)`,
-    [
-      releaseId,
-      input.scriptId,
-      key,
-      input.targetType,
-      input.category,
-      input.name,
-      nextVersion,
-      JSON.stringify(legacyScope.schoolSystemTypes),
-      JSON.stringify(legacyScope.schoolIds),
-      scope.scopeKind,
-      scope.scopeId,
-      scope.schoolSystemType,
-      input.changelog,
-      input.parentReleaseId || null,
-      input.issueId
-    ]
-  );
-  await snapshotDefaultParserDependency(releaseId, input.category, input.name);
-  await addIssueEvent({ issueId: input.issueId, stage: "PENDING_REVIEW", message: `candidate pending: ${input.name} v${nextVersion}`, meta: { releaseId } });
+  const validationStatus = input.validationStatus || "passed";
+
+  // 版本号是 MAX(version)+1，读与写跨事务边界，管理端上传与自动修复同时产出候选时会算出同一个
+  // 版本号。007 迁移的 uq_script_artifacts_track_version 会拦住数据错乱，但旧实现直接把唯一键
+  // 冲突抛成 500；这里改为重试一次，并把 artifact / release / 依赖快照放进同一事务，
+  // 避免中途失败留下没有 release 的孤儿 artifact。
+  const { releaseId, version } = await insertReleaseWithVersionRetry({
+    key,
+    hash,
+    signature,
+    validationStatus,
+    scope,
+    legacyScope,
+    input
+  });
+
+  await addIssueEvent({
+    issueId: input.issueId,
+    stage: "PENDING_REVIEW",
+    message: `candidate pending: ${input.name} v${version}`,
+    meta: { releaseId, validationStatus }
+  });
   await setIssueStage(input.issueId, "PENDING_REVIEW", "pending release created");
   return releaseId;
+}
+
+/**
+ * 分配版本号并在单个事务里写入 artifact + release + 依赖快照。
+ *
+ * 版本号冲突（并发发布）时重试一次；仍冲突则抛出，由上层记为作业失败。
+ */
+async function insertReleaseWithVersionRetry(params: {
+  key: string;
+  hash: string;
+  signature: string;
+  validationStatus: string;
+  scope: { scopeKind: string; scopeId: string; schoolSystemType: string };
+  legacyScope: { schoolSystemTypes: string[]; schoolIds: string[] };
+  input: {
+    issueId: string;
+    scriptId: string;
+    targetType: string;
+    category: string;
+    name: string;
+    content: string;
+    parentReleaseId?: string;
+    changelog: string;
+    testReportId?: string;
+    actor?: string;
+  };
+}): Promise<{ releaseId: string; version: number }> {
+  const { key, hash, signature, validationStatus, scope, legacyScope, input } = params;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const releaseId = id("rel");
+    try {
+      return await withTx(async (client) => {
+        // FOR UPDATE 让并发的版本号分配串行化，把冲突概率压到重试路径之外
+        const latest = await client.query<{ version: number }>(
+          "SELECT COALESCE(MAX(version),0) AS version FROM script_artifacts WHERE script_key = $1 FOR UPDATE",
+          [key]
+        );
+        const nextVersion = Number(latest.rows[0]?.version || 0) + 1;
+        await client.query(
+          `INSERT INTO script_artifacts(script_id,script_key,target_type,category,name,version,release_id,content,content_sha256,signature,parent_release_id,test_report_id,provenance,created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)`,
+          [
+            input.scriptId,
+            key,
+            input.targetType,
+            input.category,
+            input.name,
+            nextVersion,
+            releaseId,
+            input.content,
+            hash,
+            signature,
+            input.parentReleaseId || null,
+            input.testReportId || null,
+            JSON.stringify({ issueId: input.issueId, generatedBy: "repair-orchestrator" }),
+            input.actor || "system"
+          ]
+        );
+        await client.query(
+          `INSERT INTO script_releases(release_id,script_id,script_key,target_type,category,name,version,release_stage,channel,status,rollout_percent,
+             school_system_types_json,school_ids_json,scope_kind,scope_id,school_system_type,validation_status,changelog,parent_release_id,issue_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'pending','pending','enabled',0,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            releaseId,
+            input.scriptId,
+            key,
+            input.targetType,
+            input.category,
+            input.name,
+            nextVersion,
+            JSON.stringify(legacyScope.schoolSystemTypes),
+            JSON.stringify(legacyScope.schoolIds),
+            scope.scopeKind,
+            scope.scopeId,
+            scope.schoolSystemType,
+            validationStatus,
+            input.changelog,
+            input.parentReleaseId || null,
+            input.issueId
+          ]
+        );
+        // 依赖快照必须与 artifact / release 同事务，否则中途失败会产出「缺依赖」的 bundle
+        if (input.category === "parsers" && input.name !== "common_parser_utils.js") {
+          await client.query(
+            `INSERT INTO script_release_dependencies(release_id, dependency_release_id, load_order)
+             SELECT $1, release_id, 0
+             FROM script_releases
+             WHERE category = 'parsers' AND name = 'common_parser_utils.js'
+               AND release_stage IN ('active','canary') AND status = 'enabled' AND kill_switch = false
+             ORDER BY CASE WHEN release_stage = 'active' THEN 2 ELSE 1 END DESC, version DESC
+             LIMIT 1
+             ON CONFLICT DO NOTHING`,
+            [releaseId]
+          );
+        }
+        return { releaseId, version: nextVersion };
+      });
+    } catch (error) {
+      lastError = error;
+      const code = (error as { code?: string } | null)?.code;
+      if (code !== "23505") throw error;
+      log.warn("script version conflict, retrying", { scriptKey: key, attempt: attempt + 1 });
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("script_release_version_conflict");
 }
 
 /** 为解析器 release 固定当前通用工具依赖，避免后续依赖热更改变历史 bundle。 */
@@ -329,7 +418,7 @@ export async function registerRegistryRoutes(app: FastifyInstance, deps: Registr
     await queryFn(
       `INSERT INTO script_activation_metrics(release_id, school_id, school_system_type, event_type, error_code, event_count, last_event_at)
        VALUES ($1,$2,$3,$4,$5,1,now())
-       ON CONFLICT (metric_date, release_id, school_id, event_type, error_code)
+       ON CONFLICT (metric_date, release_id, school_id, school_system_type, event_type, error_code)
        DO UPDATE SET event_count = script_activation_metrics.event_count + 1, last_event_at = now()`,
       [releaseId, schoolId, schoolSystemType, eventType, errorCode]
     );

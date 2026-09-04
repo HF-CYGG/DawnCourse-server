@@ -13,11 +13,11 @@ import {
   type AdminBufferEntry,
   type RuntimeLogSourceKey
 } from "./adminContracts.js";
-import { query } from "./db.js";
+import { query, withTx } from "./db.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
 import { describeScriptRepairWorkflow, formatScriptRepairWorkflowLabel, resolveScriptRepairWorkflow } from "./repairWorkflow.js";
 import { chatCompletionsUrl, getAutoRepairBlockedReason, runReplayOnly, startRepairJob } from "./repair.js";
-import { getAdminConfigPayload } from "./runtimeConfig.js";
+import { getAdminConfigPayload, invalidateRuntimeConfigCache } from "./runtimeConfig.js";
 import { log } from "./log.js";
 import { limitString, id, sha256 } from "./utils.js";
 import {
@@ -255,6 +255,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`,
       [JSON.stringify(body)]
     );
+    // 运行时配置有 5 秒进程内缓存，保存后必须立即失效，否则管理端会以为改动没生效。
+    invalidateRuntimeConfigCache();
     return apiOk({ saved: true });
   });
 
@@ -374,7 +376,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
     const issueId = (request.params as { id: string }).id;
     const result = await startRepairJobFn(issueId, { actor: request.adminUser || "admin", bypassMinQueue: false });
     if (!result.started && result.reason) {
-      const code = result.reason === "问题不存在" ? 404 : 409;
+      const code = result.reason === "issue not found" ? 404 : 409;
       return reply.code(code).send(apiError(code, result.reason));
     }
     return apiOk(result);
@@ -384,7 +386,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
     const issueId = (request.params as { id: string }).id;
     const result = await startRepairJobFn(issueId, { actor: request.adminUser || "admin", bypassMinQueue: true });
     if (!result.started && result.reason) {
-      const code = result.reason === "问题不存在" ? 404 : 409;
+      const code = result.reason === "issue not found" ? 404 : 409;
       return reply.code(code).send(apiError(code, result.reason));
     }
     if (result.started) {
@@ -396,26 +398,63 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
         message: "管理员立即修复，忽略最小样本数限制"
       });
     }
-    return apiOk(result);
+    // 立即返回 jobId，由前端轮询 /repair/jobs/:jobId 与时间线获取进度。
+    // 此前这里同步等待整条修复链路跑完，nginx 不得不为该路由单独放宽到 3600s 超时。
+    return apiOk({ ...result, async: true });
   });
 
   app.post("/api/v1/admin/repair/issues/:id/run", { preHandler: authRequiredFn }, async (request: AdminRequest, reply) => {
     const issueId = (request.params as { id: string }).id;
     const result = await startRepairJobFn(issueId, { actor: request.adminUser || "admin", bypassMinQueue: true });
     if (!result.started && result.reason) {
-      const code = result.reason === "问题不存在" ? 404 : 409;
+      const code = result.reason === "issue not found" ? 404 : 409;
       return reply.code(code).send(apiError(code, result.reason));
     }
     return apiOk(result);
   });
 
+  app.get("/api/v1/admin/repair/jobs/:jobId", { preHandler: authRequiredFn }, async (request, reply) => {
+    const jobId = (request.params as { jobId: string }).jobId;
+    const rows = await query<Record<string, unknown>>(
+      `SELECT job_id, issue_id, status, current_stage, round, attempt, actor, bypass_min_queue,
+              error_summary, error_type, retryable, meta_json, started_at, finished_at, heartbeat_at, created_at
+       FROM repair_jobs WHERE job_id = $1`,
+      [jobId]
+    );
+    const row = rows.rows[0];
+    if (!row) return reply.code(404).send(apiError(404, "job not found"));
+    return apiOk({
+      jobId: row.job_id,
+      issueId: row.issue_id,
+      status: row.status,
+      stage: row.current_stage || "",
+      round: Number(row.round || 0),
+      attempt: Number(row.attempt || 0),
+      actor: row.actor,
+      bypassMinQueue: row.bypass_min_queue === true,
+      errorSummary: row.error_summary || "",
+      errorType: row.error_type || "",
+      retryable: row.retryable === true,
+      meta: row.meta_json || {},
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      heartbeatAt: row.heartbeat_at,
+      createdAt: row.created_at,
+      /** 终态标记：前端据此停止轮询 */
+      done: ["completed", "failed", "waiting"].includes(String(row.status || ""))
+    });
+  });
+
   app.post("/api/v1/admin/repair/issues/:id/delete", { preHandler: authRequiredFn }, async (request) => {
     const issueId = (request.params as { id: string }).id;
-    await query("DELETE FROM repair_issue_events WHERE issue_id = $1", [issueId]);
-    await query("DELETE FROM failure_samples WHERE issue_id = $1", [issueId]);
-    await query("DELETE FROM runner_reports WHERE issue_id = $1", [issueId]);
-    await query("DELETE FROM repair_jobs WHERE issue_id = $1", [issueId]);
-    await query("DELETE FROM repair_issues WHERE issue_id = $1", [issueId]);
+    // 五张表必须同事务删除：此前逐条裸跑，中途失败会留下引用已删 issue 的孤儿数据。
+    await withTx(async (client) => {
+      await client.query("DELETE FROM repair_issue_events WHERE issue_id = $1", [issueId]);
+      await client.query("DELETE FROM failure_samples WHERE issue_id = $1", [issueId]);
+      await client.query("DELETE FROM runner_reports WHERE issue_id = $1", [issueId]);
+      await client.query("DELETE FROM repair_jobs WHERE issue_id = $1", [issueId]);
+      await client.query("DELETE FROM repair_issues WHERE issue_id = $1", [issueId]);
+    });
     return apiOk({ deleted: true });
   });
 
@@ -584,7 +623,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
     const rolloutPercent = targetStage === "active" ? 100 : Number(body.rolloutPercent ?? 10);
     if (!releaseId) return reply.code(400).send(apiError(400, "缺少 releaseId"));
     try {
-      const result = await publishScriptReleaseFn(releaseId, targetStage, rolloutPercent, request.adminUser || "admin");
+      // acknowledgeNoBaseline：候选沙箱通过但没有黄金用例可回归时，需要管理端显式确认后才放行
+      const result = await publishScriptReleaseFn(releaseId, targetStage, rolloutPercent, request.adminUser || "admin", {
+        acknowledgeNoBaseline: body.acknowledgeNoBaseline === true
+      });
       await recordPublishedIssue(result, request.adminUser || "admin");
       pushAdminLog("info", "script release published", { source: "script-release", actor: request.adminUser || "admin", releaseId, stage: targetStage, rolloutPercent });
       return apiOk(result);
@@ -1051,7 +1093,11 @@ async function recordRolledBackIssue(result: ScriptReleaseAdminResult, actor: st
 function sendScriptReleaseError(reply: FastifyReply, error: unknown): FastifyReply {
   const code = error instanceof Error ? error.message : String(error);
   if (code === "release_not_found") return reply.code(404).send(apiError(404, "脚本版本不存在"));
-  if (code === "release_not_validated" || code === "rollback_parent_scope_mismatch") {
+  if (
+    code === "release_not_validated" ||
+    code === "release_regression_baseline_missing" ||
+    code === "rollback_parent_scope_mismatch"
+  ) {
     return reply.code(409).send(apiError(409, code));
   }
   return reply.code(400).send(apiError(400, code));
@@ -1089,6 +1135,10 @@ function formatIssue(row: Record<string, unknown>): Record<string, unknown> {
     status: row.status,
     currentStage: effectiveStage,
     autoRepairBlockedReason: blockedReason || "",
+    // 自动修复的限流状态：让管理员一眼看出「为什么这个问题最近没有再自动修」
+    autoRepairState: row.auto_repair_state || "enabled",
+    repairAttemptCount: Number(row.repair_attempt_count || 0),
+    nextRepairAt: row.next_repair_at || null,
     priority: row.priority,
     sampleCount: row.sample_count,
     userCount: row.user_count,

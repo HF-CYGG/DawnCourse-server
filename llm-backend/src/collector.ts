@@ -754,10 +754,24 @@ export async function triggerRepairIfReady(
   const runtime = await getRuntimePlatformConfigFn();
   const count = await queryFn<{ sample_count: number }>("SELECT sample_count FROM repair_issues WHERE issue_id = $1", [input.issueId]);
   if (Number(count.rows[0]?.sample_count || 0) >= runtime.minQueueSize) {
-    void startRepairJobFn(input.issueId, { actor: "collector", bypassMinQueue: false }).catch((error) =>
-      logErrorFn("repair job failed", { issueId: input.issueId, error: String(error) })
-    );
-    return true;
+    // startRepairJob 内部统一做准入判断（退避窗口、待审候选、次数上限、每日预算），
+    // 这里 await 的只是「能否排上队」，真正的修复作业仍然异步执行，不阻塞上报请求。
+    try {
+      const result = await startRepairJobFn(input.issueId, { actor: "collector", bypassMinQueue: false });
+      if (result && result.started === false) {
+        await addIssueEventFn({
+          issueId: input.issueId,
+          stage: "SAMPLE_READY",
+          level: "info",
+          message: `样本已达标，但本次未触发自动修复：${result.reason || "unknown"}`
+        });
+        return false;
+      }
+      return true;
+    } catch (error) {
+      logErrorFn("repair job failed", { issueId: input.issueId, error: String(error) });
+      return false;
+    }
   }
   await addIssueEventFn({ issueId: input.issueId, stage: "SAMPLE_READY", level: "info", message: `样本已保存，等待达到最小样本数 ${runtime.minQueueSize}` });
   return false;

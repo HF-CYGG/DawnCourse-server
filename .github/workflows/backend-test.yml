@@ -1,0 +1,39 @@
+name: Backend tests
+
+# llm-backend 的单元测试此前从不在 CI 里跑，docker-publish 也没有任何测试前置，
+# 未经验证的镜像可以直接被推到 GHCR / Docker Hub / 阿里云 ACR 并打上 latest。
+# 这个工作流补上构建与测试门禁，并被 docker-publish 通过 needs 依赖。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: llm-backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: llm-backend
+        run: npm ci
+
+      # npm test 会先跑 tsc 构建，再对 dist/ 执行 node --test，
+      # 因此这一步同时覆盖了类型检查与单元测试。
+      - name: Build and test llm-backend
+        working-directory: llm-backend
+        run: npm test
+
+      - name: Sandbox tests (script-runner)
+        run: node --test script-runner/test/*.test.mjs

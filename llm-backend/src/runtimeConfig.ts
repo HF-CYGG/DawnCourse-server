@@ -20,6 +20,16 @@ export interface PlatformRuntimeConfig {
   runnerUrl: string;
   minQueueSize: number;
   runnerTimeoutMs: number;
+  /** 单个修复作业内「生成候选 → 沙箱验证」最多迭代多少轮 */
+  maxRepairRounds: number;
+  /** 同一 issue 允许的自动修复失败次数，超过后转人工 */
+  maxRepairAttempts: number;
+  /** 同时运行的修复作业上限，避免多 issue 一起打爆模型与沙箱 */
+  maxConcurrentRepairJobs: number;
+  /** 单次修复作业的总时长上限 */
+  repairTimeoutMs: number;
+  /** 每日模型预算（估算成本），0 表示不限 */
+  dailyLlmBudget: number;
 }
 
 interface SigningKeyPair {
@@ -87,9 +97,31 @@ export function getSigningStatus(): Record<string, unknown> {
   };
 }
 
-export async function getRuntimeModelConfig(target: "summary" | "script"): Promise<ModelRuntimeConfig> {
+/**
+ * `model_config` 的进程内短 TTL 缓存。
+ *
+ * 此前 getRuntimeModelConfig / getRuntimePlatformConfig 每次调用都查一次库，
+ * 而 runnerClient 在每个样本执行前都会读一次平台配置——一个 10 样本的修复作业
+ * 会平白多出十几次查询。管理端写配置时调用 invalidateRuntimeConfigCache 立即失效。
+ */
+const RUNTIME_CONFIG_CACHE_TTL_MS = 5000;
+let cachedModelConfig: { value: Record<string, unknown>; expiresAt: number } | null = null;
+
+export function invalidateRuntimeConfigCache(): void {
+  cachedModelConfig = null;
+}
+
+async function loadModelConfigValue(): Promise<Record<string, unknown>> {
+  const now = Date.now();
+  if (cachedModelConfig && cachedModelConfig.expiresAt > now) return cachedModelConfig.value;
   const stored = await query<{ value_json: Record<string, unknown> }>("SELECT value_json FROM system_config WHERE key = 'model_config'");
   const value = stored.rows[0]?.value_json || {};
+  cachedModelConfig = { value, expiresAt: now + RUNTIME_CONFIG_CACHE_TTL_MS };
+  return value;
+}
+
+export async function getRuntimeModelConfig(target: "summary" | "script"): Promise<ModelRuntimeConfig> {
+  const value = await loadModelConfigValue();
   const envCfg = target === "summary" ? config.llmSummary : config.llmScript;
   const prefix = target === "summary" ? "summary" : "script";
   return {
@@ -104,8 +136,7 @@ export async function getRuntimeModelConfig(target: "summary" | "script"): Promi
 }
 
 export async function getAdminConfigPayload(): Promise<Record<string, unknown>> {
-  const stored = await query<{ value_json: Record<string, unknown> }>("SELECT value_json FROM system_config WHERE key = 'model_config'");
-  const value = stored.rows[0]?.value_json || {};
+  const value = await loadModelConfigValue();
   const summary = await getRuntimeModelConfig("summary");
   const script = await getRuntimeModelConfig("script");
   return {
@@ -134,6 +165,11 @@ export async function getAdminConfigPayload(): Promise<Record<string, unknown>> 
     runnerUrl: value.runnerUrl || config.runnerUrl,
     minQueueSize: value.minQueueSize || config.minQueueSize,
     runnerTimeoutMs: value.runnerTimeoutMs || config.runnerTimeoutMs,
+    maxRepairRounds: value.maxRepairRounds || config.maxRepairRounds,
+    maxRepairAttempts: value.maxRepairAttempts || config.maxRepairAttempts,
+    maxConcurrentRepairJobs: value.maxConcurrentRepairJobs || config.maxConcurrentRepairJobs,
+    repairTimeoutMs: value.repairTimeoutMs || config.repairTimeoutMs,
+    dailyLlmBudget: asNumberOrZero(value.dailyLlmBudget, config.dailyLlmBudget),
     signing: getSigningStatus(),
     runtime: {
       databaseConfigured: Boolean(config.databaseUrl),
@@ -146,13 +182,17 @@ export async function getAdminConfigPayload(): Promise<Record<string, unknown>> 
 }
 
 export async function getRuntimePlatformConfig(): Promise<PlatformRuntimeConfig> {
-  const stored = await query<{ value_json: Record<string, unknown> }>("SELECT value_json FROM system_config WHERE key = 'model_config'");
-  const value = stored.rows[0]?.value_json || {};
+  const value = await loadModelConfigValue();
   return {
     publicBaseUrl: asString(value.publicBaseUrl, config.publicBaseUrl),
     runnerUrl: asString(value.runnerUrl, config.runnerUrl),
     minQueueSize: asNumber(value.minQueueSize, config.minQueueSize),
-    runnerTimeoutMs: asNumber(value.runnerTimeoutMs, config.runnerTimeoutMs)
+    runnerTimeoutMs: asNumber(value.runnerTimeoutMs, config.runnerTimeoutMs),
+    maxRepairRounds: asNumber(value.maxRepairRounds, config.maxRepairRounds),
+    maxRepairAttempts: asNumber(value.maxRepairAttempts, config.maxRepairAttempts),
+    maxConcurrentRepairJobs: asNumber(value.maxConcurrentRepairJobs, config.maxConcurrentRepairJobs),
+    repairTimeoutMs: asNumber(value.repairTimeoutMs, config.repairTimeoutMs),
+    dailyLlmBudget: asNumberOrZero(value.dailyLlmBudget, config.dailyLlmBudget)
   };
 }
 
@@ -168,4 +208,10 @@ function asString(value: unknown, fallback: string): string {
 function asNumber(value: unknown, fallback: number): number {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+
+/** 与 asNumber 的区别：允许显式配置为 0（预算类配置用 0 表示“不限”）。 */
+function asNumberOrZero(value: unknown, fallback: number): number {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : fallback;
 }

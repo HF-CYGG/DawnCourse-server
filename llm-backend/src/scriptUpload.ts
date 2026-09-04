@@ -4,6 +4,7 @@ import { runScript } from "./runnerClient.js";
 import { buildScriptKey, type ScriptScopeKind } from "./scriptRelease.js";
 import type { RunnerRequest, RunnerResponse, TargetType } from "./types.js";
 import { id, normalizeSystemType, safeSegment, scriptId, sha256, signContent } from "./utils.js";
+import { inspectCandidateScript } from "./candidateGate.js";
 
 const MAX_UPLOAD_BYTES = 256 * 1024;
 const ALLOWED_CATEGORIES = new Set(["parsers", "js"]);
@@ -64,6 +65,10 @@ export function validateScriptUploadInput(input: ScriptUploadInput): { ok: boole
   }
   if (category === "parsers" && targetType !== "parser") return { ok: false, error: "invalid_parser_target" };
   if (category === "js" && !ALLOWED_WEB_TARGETS.has(targetType)) return { ok: false, error: "invalid_web_target" };
+  // 与自动修复候选共用同一套静态门禁：语法、危险 API、入口函数存在性。
+  // 此前人工上传只查分类/大小/编码/作用域，语法错和 require/process 之类要等沙箱运行期才暴露。
+  const gate = inspectCandidateScript({ script: content, targetType, category });
+  if (!gate.ok) return { ok: false, error: gate.code || "candidate_rejected" };
   if (category === "js") {
     if (
       !String(input.testSchoolId || "").trim() ||

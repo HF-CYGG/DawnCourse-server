@@ -8,6 +8,8 @@ type WithTransactionLike = <T>(callback: (client: TransactionClientLike) => Prom
 export interface ScriptReleaseAdminDependencies {
   query?: QueryLike;
   withTx?: WithTransactionLike;
+  /** 显式确认「该候选没有回归基线」后仍要发布。仅由管理端二次确认后传入。 */
+  acknowledgeNoBaseline?: boolean;
 }
 
 /** 发布操作完成后返回给路由层的必要上下文。 */
@@ -43,7 +45,15 @@ export async function publishScriptRelease(
   );
   const release = releaseResult.rows[0];
   if (!release) throw new Error("release_not_found");
-  if (String(release.validation_status || "") !== "passed") throw new Error("release_not_validated");
+  // no_baseline 表示「沙箱验证通过，但该脚本没有任何黄金用例可做回归」。
+  // 旧实现把这种情况一律写成 passed，等于把「没验证」伪装成「验证通过」；
+  // 现在如实放行但要求调用方显式确认，管理端会先弹二次确认。
+  const validationStatus = String(release.validation_status || "");
+  if (validationStatus === "no_baseline") {
+    if (!deps.acknowledgeNoBaseline) throw new Error("release_regression_baseline_missing");
+  } else if (validationStatus !== "passed") {
+    throw new Error("release_not_validated");
+  }
   const scriptKey = String(release.script_key || "");
   if (!scriptKey) throw new Error("release_scope_missing");
 

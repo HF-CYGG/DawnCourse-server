@@ -7,6 +7,7 @@ import { ensureSigningKeyPair } from "./runtimeConfig.js";
 import { registerAdminRoutes } from "./admin.js";
 import { registerCollectorRoutes } from "./collector.js";
 import { registerRegistryRoutes, seedBundledScripts } from "./registry.js";
+import { startRepairScheduler } from "./repairScheduler.js";
 
 async function bootstrap(): Promise<void> {
   await migrate();
@@ -31,6 +32,8 @@ async function bootstrap(): Promise<void> {
   });
 
   await app.listen({ host: "0.0.0.0", port: config.port });
+  // 必须在开始服务之后再启动：首次扫描会回收上一轮进程留下的僵尸修复作业。
+  startRepairScheduler();
   log.info(`llm-backend listening on ${config.port}`);
 }
 

@@ -55,6 +55,16 @@ services:
       REDIS_URL: redis://redis:6379
       DATABASE_URL: postgres://dawn:${POSTGRES_PASSWORD:-dawn}@postgres:5432/dawn_course
       RUNNER_URL: http://script-runner:8090
+      # 与 script-runner 共享的调用凭据；留空则沙箱不校验（兼容既有部署）
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_MEMORY_LIMIT_MB: 128
+      # 修复编排：迭代轮数、失败次数上限、并发闸门、单作业总时长、每日模型预算（0=不限）
+      MAX_REPAIR_ROUNDS: 3
+      MAX_REPAIR_ATTEMPTS: 5
+      MAX_CONCURRENT_REPAIR_JOBS: 2
+      REPAIR_SAMPLE_CONCURRENCY: 3
+      REPAIR_TIMEOUT_MS: 600000
+      DAILY_LLM_BUDGET: ${DAILY_LLM_BUDGET:-0}
       # 脚本输出目录
       SCRIPT_OUTPUT_DIR: /shared/parsers
       # 挂载原始脚本以便自动迁移并生成 meta.json（runtime 目录存放共享执行契约 script_host.js）
@@ -104,9 +114,24 @@ services:
       start_period: 20s
     networks:
       - dawn-net
+      # llm-backend 同时接入沙箱网段，是唯一能访问 script-runner 的服务
+      - runner-net
   script-runner:
     build: ./script-runner
     restart: ${RESTART_POLICY:-no}
+    # 沙箱执行的是大模型刚生成、未经人工审阅的代码。JS 层的全局遮蔽只是第一道，
+    # 这里的容器约束才是兜底：只读根文件系统、丢弃全部 capability、非 root、
+    # 限制进程数与内存，并接入 internal 网段彻底断掉外网出口。
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    user: node
+    pids_limit: 64
+    mem_limit: 512m
     volumes:
       # 共享执行契约的兜底来源。正常情况下由 llm-backend 随请求下发 harnessSource，
       # 这里仅用于后端未携带时（如独立调试）的降级读取。
@@ -115,6 +140,10 @@ services:
       PORT: 8090
       MAX_RUNNER_BODY: 1048576
       SCRIPT_HOST_PATH: /shared/scripts/runtime/script_host.js
+      # 同时执行的脚本数上限：每个请求都会 spawn 一个 Node 进程
+      MAX_RUNNER_CONCURRENCY: 4
+      RUNNER_MEMORY_LIMIT_MB: 128
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
     healthcheck:
       test:
         [
@@ -126,7 +155,7 @@ services:
       retries: 8
       start_period: 10s
     networks:
-      - dawn-net
+      - runner-net
   postgres:
     image: postgres:16-alpine
     restart: ${RESTART_POLICY:-no}
@@ -162,3 +191,8 @@ services:
 networks:
   dawn-net:
     driver: bridge
+  # internal 网段没有默认路由，沙箱即使被逃逸也无法外联，
+  # 同时它看不到 postgres / redis —— 那两个只挂在 dawn-net 上。
+  runner-net:
+    driver: bridge
+    internal: true

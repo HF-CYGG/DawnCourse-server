@@ -25,7 +25,12 @@ env:
   ALIYUN_PASSWORD: ${{ secrets.ALIYUN_PASSWORD }}
 
 jobs:
+  # 构建镜像前先跑后端与沙箱测试：此前没有任何门禁，未经验证的代码可以直接打成 latest。
+  test:
+    uses: ./.github/workflows/backend-test.yml
+
   build-and-push-image:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read

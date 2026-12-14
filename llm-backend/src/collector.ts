@@ -5,6 +5,7 @@ import { FastifyInstance } from "fastify";
 import { classifyFailure } from "./classifier.js";
 import { config } from "./config.js";
 import { query, withTx } from "./db.js";
+import { publishAdminEvent } from "./eventBus.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
 import { log } from "./log.js";
 import { startRepairJob } from "./repair.js";
@@ -147,6 +148,29 @@ export async function registerCollectorRoutes(app: FastifyInstance, deps: Collec
       await ingestParseReportFn(report, "script_feedback");
     }
     await writeFeedbackStatsFn(buildFeedbackStatsInput(body, importSessionId));
+    return apiOk({ accepted: true });
+  });
+
+  app.post("/api/v1/script_pull", async (request) => {
+    const body = (request.body || {}) as Record<string, unknown>;
+    const scriptName = limitString(body.scriptName || body.name || "unknown.js", 120).trim() || "unknown.js";
+    const category = limitString(body.category || "parsers", 40).trim() || "parsers";
+    const source = limitString(body.source || "unknown", 60).trim() || "unknown";
+    const pullTaskId = limitString(body.pullTaskId || "", 120).trim();
+    try {
+      await query(
+        `INSERT INTO script_pull_metrics(script_name, category, source, pull_count, unique_task_count, last_pull_at)
+         VALUES ($1, $2, $3, 1, $4, now())
+         ON CONFLICT (metric_date, script_name, category, source)
+         DO UPDATE SET
+           pull_count = script_pull_metrics.pull_count + 1,
+           unique_task_count = script_pull_metrics.unique_task_count + EXCLUDED.unique_task_count,
+           last_pull_at = now()`,
+        [scriptName, category, source, pullTaskId ? 1 : 0]
+      );
+    } catch (error) {
+      log.warn("failed to record script_pull", { scriptName, error: String(error) });
+    }
     return apiOk({ accepted: true });
   });
 
@@ -731,15 +755,30 @@ export async function ingestParseReport(body: ParseReportInput, source: string):
   }
 
   const queued = postIngestPolicy.queued;
+  publishAdminEvent("issue.reported", {
+    issueId,
+    schoolId,
+    schoolName,
+    schoolSystemType,
+    repairDomain: resolution.repairDomain,
+    targetType: resolution.targetType,
+    scriptName: resolution.scriptName,
+    hasSample: sampleId !== null,
+    queued
+  });
   await triggerRepairIfReady({ issueId, queued, hasSample: sampleId !== null });
 
   return { issueId, repairDomain: resolution.repairDomain, targetType: resolution.targetType, queued };
 }
 
+/** 进程内短防抖定时器表，保证单条上报也能在防抖窗口结束后毫秒级触发，并由 repairScheduler 兜底防重启丢失。 */
+const debounceTimers = new Map<string, NodeJS.Timeout>();
+
 /**
  * 自动修复触发判断：
- * - 只有允许自动修复且已保存脱敏样本时，才继续检查样本阈值；
- * - 达标后异步启动修复任务，未达标则追加可观测事件，便于后台回放验证。
+ * - 只有允许自动修复且已保存脱敏样本时，才继续检查样本阈值（默认 1 条即达标）；
+ * - 若配置了短防抖窗口（repairDebounceMs > 0），先挂起等待合并瞬时并发样本，到期必拉起修复；
+ * - 若防抖窗口为 0（或测试未注入），达标后立即异步启动修复任务。
  */
 export async function triggerRepairIfReady(
   input: { issueId: string; queued: boolean; hasSample: boolean },
@@ -752,8 +791,58 @@ export async function triggerRepairIfReady(
   const addIssueEventFn = deps.addIssueEvent || addIssueEvent;
   const logErrorFn = deps.logError || ((message, meta) => log.error(message, meta));
   const runtime = await getRuntimePlatformConfigFn();
-  const count = await queryFn<{ sample_count: number }>("SELECT sample_count FROM repair_issues WHERE issue_id = $1", [input.issueId]);
-  if (Number(count.rows[0]?.sample_count || 0) >= runtime.minQueueSize) {
+  const count = await queryFn<{ sample_count: number; auto_repair_state?: string }>(
+    "SELECT sample_count, auto_repair_state FROM repair_issues WHERE issue_id = $1",
+    [input.issueId]
+  );
+  const sampleCount = Number(count.rows[0]?.sample_count || 0);
+  const currentAutoState = String(count.rows[0]?.auto_repair_state || "enabled");
+  if (sampleCount >= runtime.minQueueSize) {
+    const debounceMs = Math.max(0, Number(runtime.repairDebounceMs || 0));
+    if (debounceMs > 0) {
+      if (currentAutoState === "debouncing") {
+        await addIssueEventFn({
+          issueId: input.issueId,
+          stage: "SAMPLE_READY",
+          level: "info",
+          message: `防抖窗口内已合并新样本（当前共 ${sampleCount} 条），等待窗口到期后启动修复`
+        });
+        return true;
+      }
+      if (currentAutoState === "enabled") {
+        await queryFn(
+          `UPDATE repair_issues
+           SET auto_repair_state = 'debouncing',
+               next_repair_at = now() + ($2::bigint * interval '1 millisecond'),
+               updated_at = now()
+           WHERE issue_id = $1 AND auto_repair_state = 'enabled'`,
+          [input.issueId, debounceMs]
+        );
+        await addIssueEventFn({
+          issueId: input.issueId,
+          stage: "SAMPLE_READY",
+          level: "info",
+          message: `已收到 ${sampleCount} 条有效样本（达标阈值 ${runtime.minQueueSize}），进入 ${Math.round(debounceMs / 1000)}s 短防抖窗口后自动触发修复`
+        });
+        const existingTimer = debounceTimers.get(input.issueId);
+        if (existingTimer) clearTimeout(existingTimer);
+        const timer = setTimeout(() => {
+          debounceTimers.delete(input.issueId);
+          void queryFn(
+            `UPDATE repair_issues
+             SET auto_repair_state = 'enabled', next_repair_at = NULL, updated_at = now()
+             WHERE issue_id = $1 AND auto_repair_state = 'debouncing'`,
+            [input.issueId]
+          )
+            .then(() => startRepairJobFn(input.issueId, { actor: "collector", bypassMinQueue: false }))
+            .catch((error) => logErrorFn("debounced repair job failed", { issueId: input.issueId, error: String(error) }));
+        }, debounceMs);
+        timer.unref?.();
+        debounceTimers.set(input.issueId, timer);
+        return true;
+      }
+    }
+
     // startRepairJob 内部统一做准入判断（退避窗口、待审候选、次数上限、每日预算），
     // 这里 await 的只是「能否排上队」，真正的修复作业仍然异步执行，不阻塞上报请求。
     try {

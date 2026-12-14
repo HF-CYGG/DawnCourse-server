@@ -4,6 +4,14 @@ import { fileURLToPath } from "node:url";
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(moduleDir, "..");
 
+function parseBoolEnv(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value === "") return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
 export const config = {
   port: Number(process.env.PORT || 8080),
   databaseUrl:
@@ -24,7 +32,26 @@ export const config = {
   adminLogBufferLimit: Math.max(50, Number(process.env.ADMIN_LOG_BUFFER_LIMIT || 300)),
   metricsFile: process.env.SCHOOL_METRICS_FILE || "/shared/parsers/metrics/school_metrics.txt",
   maxContentLength: Number(process.env.MAX_CONTENT_LENGTH || 200000),
-  minQueueSize: Number(process.env.MIN_QUEUE_SIZE || 3),
+  /** 默认 1 条有效脱敏上报即可进入自动修复，避免小众学校长期卡在等待队列 */
+  minQueueSize: Math.max(1, Number(process.env.MIN_QUEUE_SIZE || 1)),
+  /** 单条上报后的短防抖窗口（毫秒，默认 15s；设 0 则立即触发），用于合并同校瞬时并发上报 */
+  repairDebounceMs: Math.max(0, Number(process.env.REPAIR_DEBOUNCE_MS ?? 15000)),
+  /** 质量分达标时自动推校内灰度 */
+  autoCanaryEnabled: parseBoolEnv(process.env.AUTO_CANARY_ENABLED, true),
+  /** 自动推校内灰度的最低解析质量分（0-100） */
+  autoCanaryMinScore: Math.max(1, Math.min(100, Number(process.env.AUTO_CANARY_MIN_SCORE || 70))),
+  /** 自动校内灰度放量比例（起步阶段用户基数较小，默认 100% 推给该校测试轨道；规模增长后可热调为 10-30%） */
+  autoCanaryRolloutPercent: Math.max(1, Math.min(100, Number(process.env.AUTO_CANARY_ROLLOUT_PERCENT || 100))),
+  /** 单样本修复默认锁定校级作用域（scope_kind=school），杜绝单校特例污染全局系统脚本 */
+  singleSampleForceSchoolScope: parseBoolEnv(process.env.SINGLE_SAMPLE_FORCE_SCHOOL_SCOPE, true),
+  /** 单校每日自动修复次数上限（0 表示不限），防止异常上报刷爆模型额度 */
+  maxDailyAutoRepairsPerSchool: Math.max(0, Number(process.env.MAX_DAILY_AUTO_REPAIRS_PER_SCHOOL ?? 5)),
+  /** 客户端激活失败率过高时的自动熔断回滚守护开关 */
+  autoRollbackEnabled: parseBoolEnv(process.env.AUTO_ROLLBACK_ENABLED, true),
+  /** 触发自动回滚所需的最小激活/失败事件总数（适配起步阶段小基数，默认 3） */
+  autoRollbackMinEvents: Math.max(1, Number(process.env.AUTO_ROLLBACK_MIN_EVENTS || 3)),
+  /** 自动回滚异常率阈值（0.1-1.0，默认 0.5 即 50%） */
+  autoRollbackFailureRate: Math.max(0.1, Math.min(1, Number(process.env.AUTO_ROLLBACK_FAILURE_RATE || 0.5))),
   repairTimeoutMs: Number(process.env.REPAIR_TIMEOUT_MS || 600000),
   runnerTimeoutMs: Number(process.env.RUNNER_TIMEOUT_MS || 5000),
   runnerToken: process.env.RUNNER_TOKEN || "",

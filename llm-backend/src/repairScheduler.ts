@@ -11,10 +11,11 @@
  * 3. 回收云端兜底解析里同样会因重启而失联的 processing 任务。
  */
 
+import { runAutoRollbackSweep } from "./autoRollbackGuard.js";
 import { query } from "./db.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
 import { log } from "./log.js";
-import { REPAIR_JOB_HEARTBEAT_MS, resumeQueuedRepairJob } from "./repair.js";
+import { REPAIR_JOB_HEARTBEAT_MS, resumeQueuedRepairJob, startRepairJob } from "./repair.js";
 
 /** 心跳静默超过这个倍数即判定作业已死。 */
 const HEARTBEAT_MISS_FACTOR = 12;
@@ -22,9 +23,14 @@ const HEARTBEAT_MISS_FACTOR = 12;
 /** 云端解析任务的最长存活时间，超过即判失联。 */
 const CLOUD_TASK_STALE_MS = 30 * 60 * 1000;
 
-const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+/** 轻量调度周期：及时拉起到期的短防抖工单与排队作业。 */
+const FAST_SWEEP_INTERVAL_MS = 15 * 1000;
+
+/** 常规维护周期：回收僵尸作业、云端失联任务并执行自动熔断回滚巡检。 */
+const SWEEP_INTERVAL_MS = 60 * 1000;
 
 let timer: NodeJS.Timeout | null = null;
+let fastTimer: NodeJS.Timeout | null = null;
 
 type QueryLike = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[]; rowCount?: number | null }>;
 
@@ -34,29 +40,75 @@ export interface RepairSchedulerDependencies {
   addIssueEvent?: typeof addIssueEvent;
   setIssueStage?: typeof setIssueStage;
   resumeQueuedRepairJob?: typeof resumeQueuedRepairJob;
+  startRepairJob?: typeof startRepairJob;
+  runAutoRollbackSweep?: typeof runAutoRollbackSweep;
 }
 
 export function startRepairScheduler(): void {
   if (timer) return;
-  // 启动时先扫一遍：进程刚重启，上一轮留下的僵尸作业都在这个时刻等着被回收
-  void sweep().catch((error) => log.error("initial repair sweep failed", { error: String(error) }));
+  // 启动时先扫一遍：进程刚重启，上一轮留下的僵尸作业和到期的防抖工单都在这个时刻等着被处理
+  void runFullMaintenanceTick().catch((error) => log.error("initial repair sweep failed", { error: String(error) }));
   timer = setInterval(() => {
-    void sweep().catch((error) => log.error("repair sweep failed", { error: String(error) }));
+    void runFullMaintenanceTick().catch((error) => log.error("repair sweep failed", { error: String(error) }));
   }, SWEEP_INTERVAL_MS);
   timer.unref?.();
+
+  fastTimer = setInterval(() => {
+    void Promise.all([resumeDebouncedIssues(), resumeQueuedJobs()]).catch((error) =>
+      log.error("fast repair sweep failed", { error: String(error) })
+    );
+  }, FAST_SWEEP_INTERVAL_MS);
+  fastTimer.unref?.();
 }
 
 export function stopRepairScheduler(): void {
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+  if (fastTimer) {
+    clearInterval(fastTimer);
+    fastTimer = null;
+  }
 }
 
+/** 保持原三字段返回契约兼容既有单测；完整维护周期请调用 runFullMaintenanceTick。 */
 export async function sweep(deps: RepairSchedulerDependencies = {}): Promise<{ recovered: number; resumed: number; cloudTasks: number }> {
   const recovered = await recoverStaleRepairJobs(deps);
   const resumed = await resumeQueuedJobs(deps);
   const cloudTasks = await recoverStaleCloudParseTasks(deps);
   return { recovered, resumed, cloudTasks };
+}
+
+/** 完整维护巡检：涵盖僵尸作业回收、短防抖工单拉起、排队作业续跑、云端失联回收及自动熔断回滚。 */
+export async function runFullMaintenanceTick(
+  deps: RepairSchedulerDependencies = {}
+): Promise<{ recovered: number; debounced: number; resumed: number; cloudTasks: number; rolledBack: number }> {
+  const base = await sweep(deps);
+  const debounced = await resumeDebouncedIssues(deps);
+  const rollbackFn = deps.runAutoRollbackSweep || (deps.query ? undefined : runAutoRollbackSweep);
+  const rollbackResult = rollbackFn ? await rollbackFn() : { checked: 0, rolledBack: 0 };
+  return { ...base, debounced, rolledBack: rollbackResult.rolledBack };
+}
+
+/** 拾起已到期的短防抖工单（即使进程重启也能确保单条上报按时进入修复）。 */
+export async function resumeDebouncedIssues(deps: RepairSchedulerDependencies = {}): Promise<number> {
+  const queryFn = (deps.query || query) as QueryLike;
+  const startFn = deps.startRepairJob || startRepairJob;
+  const result = await queryFn<{ issue_id: string }>(
+    `UPDATE repair_issues
+     SET auto_repair_state = 'enabled', next_repair_at = NULL, updated_at = now()
+     WHERE auto_repair_state = 'debouncing'
+       AND (next_repair_at IS NULL OR next_repair_at <= now())
+     RETURNING issue_id`
+  );
+  let startedCount = 0;
+  for (const row of result.rows) {
+    const res = await startFn(row.issue_id, { actor: "repair-scheduler", bypassMinQueue: false });
+    if (res.started) startedCount += 1;
+  }
+  if (startedCount) log.info("started debounced repair issues", { count: startedCount });
+  return startedCount;
 }
 
 /**

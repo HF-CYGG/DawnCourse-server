@@ -1,10 +1,13 @@
 import { config } from "./config.js";
 import { query } from "./db.js";
+import { publishAdminEvent } from "./eventBus.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
+import { aggregateQualityReports, evaluateParseQuality } from "./qualityGate.js";
 import { createPendingRelease, getActiveScriptContent } from "./registry.js";
 import { resolveScriptRepairWorkflow } from "./repairWorkflow.js";
 import { runScript } from "./runnerClient.js";
 import { getRuntimeModelConfig, getRuntimePlatformConfig, ModelRuntimeConfig, PlatformRuntimeConfig } from "./runtimeConfig.js";
+import { publishScriptRelease } from "./scriptReleaseAdminService.js";
 import { RepairStage, RunnerResponse, TargetType } from "./types.js";
 import { id, limitString, scriptId } from "./utils.js";
 import { log } from "./log.js";
@@ -17,6 +20,7 @@ interface IssueRow {
   issue_id: string;
   school_id: string | null;
   school_system_type: string | null;
+  source_url_host?: string | null;
   repair_domain: string;
   target_type: TargetType;
   affected_script_id: string;
@@ -29,6 +33,23 @@ interface IssueRow {
   next_repair_at?: string | Date | null;
   auto_repair_state?: string;
 }
+
+/**
+ * 新学校/未知教务系统冷启动解析器模板：
+ * 当数据库中尚无该系统的 active 基线脚本时，作为脚手架喂给大模型生成首个校级专属脚本。
+ */
+const COLD_START_PARSER_TEMPLATE = `/**
+ * Dawn Course 校级专属解析器冷启动模板
+ * 宿主会注入 common_parser_utils.js 中的工具函数；仅允许纯 JS，不可访问 document/fetch/require。
+ */
+function scheduleHtmlParser(html) {
+  if (!html || typeof html !== "string") return [];
+  var courses = [];
+  // TODO: 根据页面脱敏样本结构解析每门课程，字段要求：
+  // { name, teacher, location, dayOfWeek(1-7), startSection, duration, startWeek, endWeek, weekType(0=全,1=单,2=双) }
+  return courses;
+}
+`;
 
 interface SampleRow {
   sample_id: string;
@@ -137,6 +158,8 @@ export interface RepairAdmissionInput {
   hasPendingRelease: boolean;
   maxRepairAttempts: number;
   budgetBlocked: boolean;
+  /** 单校今日自动修复次数是否已触顶（防单条即修模式下被异常上报刷爆额度） */
+  schoolDailyLimitBlocked?: boolean;
   /** 管理端强制修复：绕过退避、待审与预算，但仍受分类准入约束 */
   bypassThrottle: boolean;
   now?: number;
@@ -164,6 +187,7 @@ export function resolveRepairAdmission(input: RepairAdmissionInput | null | unde
   const nextAt = input.issue.next_repair_at ? new Date(input.issue.next_repair_at).getTime() : 0;
   if (Number.isFinite(nextAt) && nextAt > now) return { allowed: false, reason: "repair_backoff_window" };
 
+  if (input.schoolDailyLimitBlocked) return { allowed: false, reason: "school_daily_auto_repair_limit_reached" };
   if (input.budgetBlocked) return { allowed: false, reason: "daily_llm_budget_exhausted" };
   return { allowed: true };
 }
@@ -178,12 +202,17 @@ export async function startRepairJob(
   const runtime = await getRuntimePlatformConfig();
 
   const budget = bypassThrottle ? { blocked: false } : await checkDailyBudget(runtime.dailyLlmBudget);
+  const schoolDailyLimitBlocked =
+    bypassThrottle || !issue?.school_id || !Number(runtime.maxDailyAutoRepairsPerSchool || 0)
+      ? false
+      : await isSchoolDailyRepairLimitExceeded(issue.school_id, Number(runtime.maxDailyAutoRepairsPerSchool || 0));
   const hasPendingRelease = issue ? await hasPendingReleaseForIssue(issueId) : false;
   const admission = resolveRepairAdmission({
     issue: issue as IssueRow,
     hasPendingRelease,
     maxRepairAttempts: runtime.maxRepairAttempts,
     budgetBlocked: budget.blocked,
+    schoolDailyLimitBlocked,
     bypassThrottle
   });
 
@@ -360,7 +389,7 @@ async function runRepairJob(
       return;
     }
 
-    const sampleLimit = options.bypassMinQueue ? 1 : Math.max(3, runtime.minQueueSize);
+    const sampleLimit = Math.max(1, Math.min(5, Math.max(runtime.minQueueSize, 3)));
     const samples = await loadSamples(issueId, sampleLimit);
     if (!samples.length) {
       await failJob(jobId, issueId, "SAMPLE_READY", "missing_authorized_sample", { type: "missing_input", retryable: false });
@@ -368,67 +397,82 @@ async function runRepairJob(
     }
 
     const active = await getActiveScriptContent(issue.affected_category, issue.affected_script_name);
-    if (!active) {
+    const isColdStart = !active && (issue.target_type === "parser" || issue.affected_category === "parsers");
+    if (!active && !isColdStart) {
       await failJob(jobId, issueId, "REPLAY_BASELINE", "missing_active_script", { type: "missing_input", retryable: false });
       return;
     }
 
+    const baseScriptContent = active?.content || COLD_START_PARSER_TEMPLATE;
     const harnessSource = await loadHarnessSource();
     const dependencies = await loadScriptDependencies(issue.affected_category, issue.affected_script_name);
 
-    // ---------------- 基线复现 ----------------
+    // ---------------- 基线复现（冷启动模式跳过旧脚本复现，直接进入新脚本生成） ----------------
     await setJobStage(jobId, "REPLAY_BASELINE");
-    await setIssueStage(issueId, "REPLAY_BASELINE", "baseline replay running");
+    await setIssueStage(issueId, "REPLAY_BASELINE", isColdStart ? "cold start generation" : "baseline replay running");
     const baselineStartedAt = Date.now();
-    await addIssueEvent({
-      issueId,
-      jobId,
-      stage: "REPLAY_BASELINE",
-      actor,
-      message: "baseline replay started",
-      meta: { targetType: issue.target_type, sampleCount: samples.length }
-    });
-    const baselineRuns = await runScriptForSamples({
-      issue,
-      issueId,
-      jobId,
-      scriptContent: active.content,
-      releaseId: active.releaseId,
-      samples,
-      harnessSource,
-      dependencies,
-      timeoutMs: runtime.runnerTimeoutMs
-    });
-    const baselineSummary = summarizeBaselineReportsForTest(baselineRuns.map((item) => item.report));
-    if (baselineSummary.infrastructureError) {
+    let baselineRuns: Array<{ sample: SampleRow; report: RunnerResponse; reportId: string }> = [];
+    if (isColdStart) {
       await addIssueEvent({
         issueId,
         jobId,
         stage: "REPLAY_BASELINE",
-        level: "error",
+        level: "info",
+        actor,
+        message: "未找到现存基线脚本，进入新学校/新教务冷启动生成模式",
+        meta: { targetType: issue.target_type, sampleCount: samples.length, coldStart: true }
+      });
+    } else {
+      await addIssueEvent({
+        issueId,
+        jobId,
+        stage: "REPLAY_BASELINE",
+        actor,
+        message: "baseline replay started",
+        meta: { targetType: issue.target_type, sampleCount: samples.length }
+      });
+      baselineRuns = await runScriptForSamples({
+        issue,
+        issueId,
+        jobId,
+        scriptContent: baseScriptContent,
+        releaseId: active?.releaseId,
+        samples,
+        harnessSource,
+        dependencies,
+        timeoutMs: runtime.runnerTimeoutMs
+      });
+      const baselineSummary = summarizeBaselineReportsForTest(baselineRuns.map((item) => item.report));
+      if (baselineSummary.infrastructureError) {
+        await addIssueEvent({
+          issueId,
+          jobId,
+          stage: "REPLAY_BASELINE",
+          level: "error",
+          actor,
+          durationMs: Date.now() - baselineStartedAt,
+          message: "baseline replay hit an infrastructure error; skipping model call",
+          meta: { reports: baselineRuns.map((item) => item.report) }
+        });
+        await failJob(jobId, issueId, "REPLAY_BASELINE", "infrastructure_error", { type: "infrastructure", retryable: true });
+        return;
+      }
+      await addIssueEvent({
+        issueId,
+        jobId,
+        stage: "REPLAY_BASELINE",
+        level: baselineSummary.reproduced ? "info" : "warning",
         actor,
         durationMs: Date.now() - baselineStartedAt,
-        message: "baseline replay hit an infrastructure error; skipping model call",
-        meta: { reports: baselineRuns.map((item) => item.report) }
+        message: baselineSummary.reproduced
+          ? "baseline failure reproduced on selected samples"
+          : "baseline did not reproduce failure on every selected sample",
+        meta: { reportIds: baselineRuns.map((item) => item.reportId), reports: baselineRuns.map((item) => item.report) }
       });
-      await failJob(jobId, issueId, "REPLAY_BASELINE", "infrastructure_error", { type: "infrastructure", retryable: true });
-      return;
-    }
-    await addIssueEvent({
-      issueId,
-      jobId,
-      stage: "REPLAY_BASELINE",
-      level: baselineSummary.reproduced ? "info" : "warning",
-      actor,
-      durationMs: Date.now() - baselineStartedAt,
-      message: baselineSummary.reproduced
-        ? "baseline failure reproduced on selected samples"
-        : "baseline did not reproduce failure on every selected sample",
-      meta: { reportIds: baselineRuns.map((item) => item.reportId), reports: baselineRuns.map((item) => item.report) }
-    });
-    if (!baselineSummary.reproduced) {
-      await failJob(jobId, issueId, "REPLAY_BASELINE", "baseline_not_reproduced", { type: "not_reproduced", retryable: false });
-      return;
+      if (!baselineSummary.reproduced) {
+        await failJob(jobId, issueId, "REPLAY_BASELINE", "baseline_not_reproduced", { type: "not_reproduced", retryable: false });
+        return;
+      }
     }
 
     // ---------------- 诊断 ----------------
@@ -436,7 +480,7 @@ async function runRepairJob(
     await setIssueStage(issueId, "DIAGNOSED", "diagnosing");
     const diagnoseStartedAt = Date.now();
     const firstBaseline = baselineRuns[0]?.report;
-    const diagnosis = await diagnose(issue, samples[0].sanitized_content, active.content, firstBaseline, { issueId, jobId, actor });
+    const diagnosis = await diagnose(issue, samples[0].sanitized_content, baseScriptContent, firstBaseline, { issueId, jobId, actor });
     await addIssueEvent({
       issueId,
       jobId,
@@ -445,13 +489,19 @@ async function runRepairJob(
       actor,
       durationMs: Date.now() - diagnoseStartedAt,
       message: diagnosis.degraded ? "repair diagnosis degraded to heuristic summary" : "repair diagnosis generated",
-      meta: { diagnosis: limitString(diagnosis.summary, 2000), degraded: diagnosis.degraded, error: diagnosis.error }
+      meta: { diagnosis: limitString(diagnosis.summary, 2000), degraded: diagnosis.degraded, error: diagnosis.error, coldStart: isColdStart }
     });
 
-    // ---------------- 多轮生成 + 沙箱验证 ----------------
+    // ---------------- 多轮生成 + 沙箱验证 + 质量分评估 ----------------
     const maxRounds = Math.max(1, runtime.maxRepairRounds);
+    const minAutoCanaryScore = Math.max(1, Math.min(100, Number(runtime.autoCanaryMinScore ?? 70)));
     const previousAttempts: PreviousAttempt[] = [];
-    let accepted: { script: string; summary: string; reportIds: string[] } | null = null;
+    let accepted: {
+      script: string;
+      summary: string;
+      reportIds: string[];
+      qualityReport: ReturnType<typeof aggregateQualityReports>;
+    } | null = null;
     let lastFailure = "candidate_invalid";
 
     for (let round = 1; round <= maxRounds; round += 1) {
@@ -460,7 +510,7 @@ async function runRepairJob(
       const generateStartedAt = Date.now();
       const candidate = await generateCandidate({
         issue,
-        oldScript: active.content,
+        oldScript: baseScriptContent,
         sample: samples[0].sanitized_content,
         diagnosis: diagnosis.summary,
         harnessSource,
@@ -496,7 +546,7 @@ async function runRepairJob(
         script: candidate.script,
         targetType: issue.target_type,
         category: issue.affected_category,
-        previousScript: active.content
+        previousScript: isColdStart ? "" : baseScriptContent
       });
       if (!gate.ok) {
         lastFailure = gate.code || "candidate_rejected";
@@ -554,19 +604,24 @@ async function runRepairJob(
       }
 
       if (candidateSummary.passed) {
+        const qualityReport = aggregateQualityReports(
+          candidateRuns.map((item) => evaluateParseQuality(item.report, minAutoCanaryScore)),
+          minAutoCanaryScore
+        );
         await addIssueEvent({
           issueId,
           jobId,
           stage: "RUNNER_TESTED",
           actor,
           durationMs: Date.now() - testStartedAt,
-          message: `candidate passed issue sample tests (round ${round})`,
-          meta: { round, reportIds: candidateRuns.map((item) => item.reportId) }
+          message: `candidate passed issue sample tests (round ${round}) — ${qualityReport.summary}`,
+          meta: { round, reportIds: candidateRuns.map((item) => item.reportId), qualityReport }
         });
         accepted = {
           script: candidate.script,
           summary: candidate.summary,
-          reportIds: candidateRuns.map((item) => item.reportId)
+          reportIds: candidateRuns.map((item) => item.reportId),
+          qualityReport
         };
         break;
       }
@@ -664,23 +719,89 @@ async function runRepairJob(
       });
     }
 
-    // ---------------- 产出待审候选 ----------------
-    const releaseId = await createPendingRelease({
+    // ---------------- 产出待审候选 & 单样本作用域隔离 ----------------
+    const forceSchoolScope = isColdStart || (samples.length === 1 && runtime.singleSampleForceSchoolScope !== false);
+    const effectiveSchoolId = forceSchoolScope
+      ? String(issue.school_id || issue.source_url_host || issue.issue_id || "").trim()
+      : String(issue.school_id || "").trim();
+
+    const created = await createPendingRelease({
       issueId,
       scriptId: issue.affected_script_id || scriptId(issue.affected_category, issue.affected_script_name),
       targetType: issue.target_type,
       category: issue.affected_category,
       name: issue.affected_script_name,
       content: accepted.script,
-      parentReleaseId: active.releaseId,
-      changelog: `Auto repair from ${issueId}: ${accepted.summary || diagnosis.summary}`,
+      parentReleaseId: active?.releaseId,
+      changelog: `${isColdStart ? "Cold-start" : "Auto repair"} from ${issueId} (score ${accepted.qualityReport.score}): ${accepted.summary || diagnosis.summary}`,
       testReportId: accepted.reportIds[accepted.reportIds.length - 1],
       actor,
-      schoolId: issue.school_id || "",
+      schoolId: effectiveSchoolId,
       schoolSystemType: issue.school_system_type || "",
-      // 没有黄金用例可回归时不再谎称 passed，发布页会提示「未经回归验证」
-      validationStatus: regressionSummary.status === "no_baseline" ? "no_baseline" : "passed"
+      validationStatus: regressionSummary.status === "no_baseline" ? "no_baseline" : "passed",
+      qualityScore: accepted.qualityReport.score,
+      validationReport: {
+        quality: accepted.qualityReport,
+        regressionStatus: regressionSummary.status,
+        goldenCount: goldenSamples.length,
+        extendedPassed,
+        extendedTotal: extendedRuns.length,
+        coldStart: isColdStart,
+        sampleCount: samples.length
+      }
     });
+    const releaseId = created.releaseId;
+
+    // ---------------- 质量分达标自动推送校内灰度（起步阶段适配小用户基数） ----------------
+    let autoPublishedCanary = false;
+    const autoCanaryEnabled = runtime.autoCanaryEnabled !== false;
+    const rolloutPercent = Math.max(1, Math.min(100, Number(runtime.autoCanaryRolloutPercent ?? 100)));
+    if (autoCanaryEnabled && created.scopeKind === "school" && accepted.qualityReport.score >= minAutoCanaryScore) {
+      try {
+        await publishScriptRelease(releaseId, "canary", rolloutPercent, "auto-canary-gate", {
+          acknowledgeNoBaseline: true,
+          allowFullSchoolCanary: true,
+          autoPublished: true
+        });
+        autoPublishedCanary = true;
+        await setIssueStage(issueId, "CANARY", `auto canary published (${rolloutPercent}%, score=${accepted.qualityReport.score})`);
+        await addIssueEvent({
+          issueId,
+          jobId,
+          stage: "CANARY",
+          level: "info",
+          actor: "auto-canary-gate",
+          source: "auto-canary-gate",
+          message: `解析质量分 ${accepted.qualityReport.score} >= 阈值 ${minAutoCanaryScore}，已自动推送校内灰度（${rolloutPercent}% 测试放量，仅影响本校）`,
+          meta: {
+            releaseId,
+            scriptKey: created.scriptKey,
+            rolloutPercent,
+            qualityScore: accepted.qualityReport.score
+          }
+        });
+        if (effectiveSchoolId) {
+          await query(
+            "UPDATE school_profiles SET health_status = 'canary', last_verified_at = now(), updated_at = now() WHERE school_id = $1",
+            [effectiveSchoolId]
+          ).catch(() => undefined);
+        }
+      } catch (publishError) {
+        log.warn("auto canary publish failed, keeping release in pending", {
+          issueId,
+          releaseId,
+          error: publishError instanceof Error ? publishError.message : String(publishError)
+        });
+        await addIssueEvent({
+          issueId,
+          jobId,
+          stage: "PENDING_REVIEW",
+          level: "warning",
+          actor: "auto-canary-gate",
+          message: `自动推校内灰度失败，已保留为待审核：${publishError instanceof Error ? publishError.message : String(publishError)}`
+        });
+      }
+    }
 
     await query(
       `UPDATE repair_issues
@@ -695,6 +816,10 @@ async function runRepairJob(
       JSON.stringify({
         releaseId,
         rounds: previousAttempts.length + 1,
+        qualityScore: accepted.qualityReport.score,
+        autoPublishedCanary,
+        rolloutPercent: autoPublishedCanary ? rolloutPercent : 0,
+        coldStart: isColdStart,
         baselineReportIds: baselineRuns.map((item) => item.reportId),
         candidateReportIds: accepted.reportIds,
         regressionReportIds: regressionRuns.map((item) => item.reportId),
@@ -703,7 +828,22 @@ async function runRepairJob(
         extendedTotal: extendedRuns.length
       })
     ]);
-    log.info("repair job completed", { issueId, jobId, releaseId, rounds: previousAttempts.length + 1 });
+    publishAdminEvent("repair.job_updated", {
+      jobId,
+      issueId,
+      status: "completed",
+      releaseId,
+      qualityScore: accepted.qualityReport.score,
+      autoPublishedCanary
+    });
+    log.info("repair job completed", {
+      issueId,
+      jobId,
+      releaseId,
+      rounds: previousAttempts.length + 1,
+      qualityScore: accepted.qualityReport.score,
+      autoPublishedCanary
+    });
   } catch (error) {
     await failJob(jobId, issueId, "RUNNER_TESTED", error instanceof Error ? error.message : String(error), {
       type: "unexpected",
@@ -1003,6 +1143,20 @@ async function loadIssue(issueId: string): Promise<IssueRow | null> {
 async function hasPendingReleaseForIssue(issueId: string): Promise<boolean> {
   const result = await query("SELECT 1 FROM script_releases WHERE issue_id = $1 AND release_stage = 'pending' LIMIT 1", [issueId]);
   return (result.rowCount || 0) > 0;
+}
+
+/** 统计单校今日自动修复作业数，防止单条即修模式下单校异常刷爆 LLM 额度。 */
+async function isSchoolDailyRepairLimitExceeded(schoolId: string, limit: number): Promise<boolean> {
+  const result = await query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt
+     FROM repair_jobs j
+     JOIN repair_issues i ON i.issue_id = j.issue_id
+     WHERE i.school_id = $1
+       AND j.bypass_min_queue = false
+       AND j.created_at >= date_trunc('day', now())`,
+    [schoolId]
+  );
+  return Number(result.rows[0]?.cnt || 0) >= limit;
 }
 
 async function loadSamples(issueId: string, limit: number): Promise<SampleRow[]> {

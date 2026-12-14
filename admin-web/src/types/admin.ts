@@ -6,6 +6,7 @@ export type AdminViewKey =
   | "dashboard"
   | "repair"
   | "releases"
+  | "app_releases"
   | "sandbox"
   | "schools"
   | "golden"
@@ -315,4 +316,55 @@ export interface SandboxPrefillContext {
   sampleId?: string;
   goldenId?: string;
   sampleLabel?: string;
+}
+
+export interface AppMirrorItem {
+  label: string;
+  url: string;
+  provider: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface AppAbiPackageItem {
+  sha256: string;
+  fileSize: number;
+  mirrors: AppMirrorItem[];
+}
+
+export interface AppReleaseItem {
+  releaseId: string;
+  versionCode: number;
+  versionName: string;
+  channel: "stable" | "beta";
+  updateType: "standard" | "bugfix" | "security" | "feature" | "major";
+  title: string;
+  updateContent: string;
+  releaseDate: string;
+  forceUpdate: boolean;
+  minSupportedVersionCode: number;
+  status: "draft" | "canary" | "active" | "paused" | "archived";
+  rolloutPercent: number;
+  downloadPageUrl: string;
+  universalSha256: string;
+  universalFileSize: number;
+  mirrors: AppMirrorItem[];
+  abiPackages: Record<string, AppAbiPackageItem>;
+  createdBy: string;
+  publishedAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AppMirrorProbeResult {
+  label: string;
+  provider: string;
+  url: string;
+  ok: boolean;
+  statusCode: number;
+  latencyMs: number;
+  contentLength: number;
+  acceptRanges: boolean;
+  zipHeaderOk: boolean;
+  error: string;
 }

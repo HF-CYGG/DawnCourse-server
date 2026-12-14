@@ -12,6 +12,7 @@ export type AdminEventType =
   | "repair.stage_changed"
   | "repair.job_updated"
   | "release.changed"
+  | "app_release.updated"
   | "rollback.triggered"
   | "config.updated"
   | "runtime.log";

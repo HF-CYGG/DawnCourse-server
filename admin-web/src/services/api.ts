@@ -115,6 +115,38 @@ export const adminApi = {
 
   listReleases: () => apiRequest<{ list: any[] }>("/api/v1/admin/scripts"),
   releaseDetail: (id: string) => apiRequest<any>(`/api/v1/admin/scripts/releases/${encodeURIComponent(id)}`),
+
+  // App APK 分发、灰度放量与多源线路热切
+  listAppReleases: (channel = "") =>
+    apiRequest<{
+      list: any[];
+      summary: {
+        total: number;
+        activeStableVersion: string;
+        canaryStableVersion: string;
+        activeBetaVersion: string;
+        staticVersionJsonPath: string;
+        ciSyncConfigured: boolean;
+        downloadPageUrl: string;
+      };
+      activeStablePayload: any;
+    }>(`/api/v1/admin/app-releases${channel ? `?channel=${encodeURIComponent(channel)}` : ""}`),
+  upsertAppRelease: (payload: Record<string, unknown>) =>
+    apiRequest<any>("/api/v1/admin/app-releases/upsert", { method: "POST", body: payload }),
+  publishAppRelease: (releaseId: string, payload: { stage: "canary" | "active"; rolloutPercent?: number }) =>
+    apiRequest<any>(`/api/v1/admin/app-releases/${encodeURIComponent(releaseId)}/publish`, { method: "POST", body: payload }),
+  pauseAppRelease: (releaseId: string, rollbackPrevious = true) =>
+    apiRequest<any>(`/api/v1/admin/app-releases/${encodeURIComponent(releaseId)}/pause`, {
+      method: "POST",
+      body: { rollbackPrevious }
+    }),
+  updateAppReleaseMirrors: (releaseId: string, mirrors: unknown[]) =>
+    apiRequest<any>(`/api/v1/admin/app-releases/${encodeURIComponent(releaseId)}/mirrors`, {
+      method: "POST",
+      body: { mirrors }
+    }),
+  probeAppReleaseMirrors: (releaseId: string) =>
+    apiRequest<any>(`/api/v1/admin/app-releases/${encodeURIComponent(releaseId)}/probe`, { method: "POST" }),
   uploadScript: (payload: Record<string, unknown>) => apiRequest<any>("/api/v1/admin/scripts/uploads", { method: "POST", body: payload }),
   publishRelease: (payload: {
     releaseId: string;

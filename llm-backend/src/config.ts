@@ -25,6 +25,14 @@ export const config = {
     .map((item) => item.trim())
     .filter(Boolean),
   publicBaseUrl: process.env.PUBLIC_BASE_URL || "",
+  /** 运维台发布或热切线路后同步落盘的静态 version.json 路径（挂载于持久卷，供 Nginx 与老客户端零停机兜底） */
+  appVersionJsonOutputPath: process.env.APP_VERSION_JSON_PATH || "/shared/parsers/app_version.json",
+  /** 首次初始化 app_releases 表时读取的镜像内置静态 version.json 种子路径 */
+  appVersionJsonSeedPath: process.env.APP_VERSION_JSON_SEED_PATH || "/usr/share/nginx/html/version.json",
+  /** GitHub Actions 全自动发版同步接口鉴权令牌（未配置时拒绝外部 CI 写入） */
+  appReleaseSyncToken: process.env.APP_RELEASE_SYNC_TOKEN || "",
+  /** 默认对外扫码下载落地页地址 */
+  appDownloadPageUrl: process.env.APP_DOWNLOAD_PAGE_URL || "https://yyh163.xyz/download",
   backendMirrorLogFile: process.env.BACKEND_MIRROR_LOG_FILE || "/shared/parsers/llm-backend.log",
   nginxAccessLogFile: process.env.NGINX_ACCESS_LOG_FILE || "/shared/parsers/nginx_access.log",
   nginxErrorLogFile: process.env.NGINX_ERROR_LOG_FILE || "/shared/parsers/nginx_error.log",

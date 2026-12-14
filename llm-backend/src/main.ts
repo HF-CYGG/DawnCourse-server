@@ -5,6 +5,7 @@ import { migrate } from "./db.js";
 import { log } from "./log.js";
 import { ensureSigningKeyPair } from "./runtimeConfig.js";
 import { registerAdminRoutes } from "./admin.js";
+import { registerAppReleasePublicRoutes, seedInitialAppReleaseFromStatic } from "./appReleaseService.js";
 import { registerCollectorRoutes } from "./collector.js";
 import { registerRegistryRoutes, seedBundledScripts } from "./registry.js";
 import { startRepairScheduler } from "./repairScheduler.js";
@@ -13,6 +14,7 @@ async function bootstrap(): Promise<void> {
   await migrate();
   ensureSigningKeyPair();
   await seedBundledScripts();
+  await seedInitialAppReleaseFromStatic();
 
   const app = Fastify({
     logger: false,
@@ -24,6 +26,7 @@ async function bootstrap(): Promise<void> {
 
   await registerRegistryRoutes(app);
   await registerCollectorRoutes(app);
+  await registerAppReleasePublicRoutes(app);
   await registerAdminRoutes(app);
 
   app.setErrorHandler(async (error, request, reply) => {

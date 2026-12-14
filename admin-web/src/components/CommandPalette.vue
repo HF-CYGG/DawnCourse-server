@@ -16,6 +16,7 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  Smartphone,
   Sparkles,
   Sun,
   Wrench
@@ -41,6 +42,7 @@ const actions = computed<PaletteAction[]>(() => [
   { id: "nav-dashboard", group: "工作台跳转", label: "全景总览监控", hint: "健康度与闭环拓扑", icon: Activity, run: () => store.navigateTo("dashboard") },
   { id: "nav-repair", group: "工作台跳转", label: "修复工单中心", hint: "单条即修与 14 阶段进度", icon: Wrench, run: () => store.navigateTo("repair") },
   { id: "nav-releases", group: "工作台跳转", label: "脚本发布与 Diff 评审", hint: "灰度、回滚与质量分", icon: GitBranch, run: () => store.navigateTo("releases") },
+  { id: "nav-app-releases", group: "工作台跳转", label: "App APK 分发与线路热切", hint: "CNB/GitCode/GitHub 多源与灰度", icon: Smartphone, run: () => store.navigateTo("app_releases") },
   { id: "nav-sandbox", group: "工作台跳转", label: "在线沙箱调试台", hint: "Runner 实时试跑", icon: FlaskConical, run: () => store.navigateTo("sandbox") },
   { id: "nav-golden", group: "工作台跳转", label: "黄金回归用例库", hint: "回归基线覆盖率", icon: Sparkles, run: () => store.navigateTo("golden") },
   { id: "nav-schools", group: "工作台跳转", label: "学校与教务指纹绑定", hint: "冷启动与脚本绑定", icon: Building2, run: () => store.navigateTo("schools") },

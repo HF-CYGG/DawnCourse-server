@@ -19,6 +19,9 @@ export BACKEND_MIRROR_LOG_FILE="${BACKEND_MIRROR_LOG_FILE:-/shared/parsers/llm-b
 export SCRIPT_OUTPUT_DIR="${SCRIPT_OUTPUT_DIR:-/shared/parsers}"
 export LEGACY_SCRIPT_OUTPUT_DIRS="${LEGACY_SCRIPT_OUTPUT_DIRS:-/usr/share/nginx/html/scripts/parsers,/usr/share/nginx/html/scripts/js,/usr/share/nginx/html/scripts/runtime}"
 export SCRIPT_HOST_PATH="${SCRIPT_HOST_PATH:-/usr/share/nginx/html/scripts/runtime/script_host.js}"
+export APP_VERSION_JSON_PATH="${APP_VERSION_JSON_PATH:-/shared/parsers/app_version.json}"
+export APP_VERSION_JSON_SEED_PATH="${APP_VERSION_JSON_SEED_PATH:-/usr/share/nginx/html/version.json}"
+export APP_DOWNLOAD_PAGE_URL="${APP_DOWNLOAD_PAGE_URL:-https://yyh163.xyz/download}"
 export LLM_BACKEND_UPSTREAM="${LLM_BACKEND_UPSTREAM:-127.0.0.1:8080}"
 export NGINX_DNS_RESOLVER="${NGINX_DNS_RESOLVER:-127.0.0.11}"
 

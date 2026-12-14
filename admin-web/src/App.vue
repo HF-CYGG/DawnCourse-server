@@ -17,6 +17,7 @@ import {
   ScrollText,
   Search,
   Settings2,
+  Smartphone,
   Sparkles,
   Sun,
   Wrench,
@@ -25,6 +26,7 @@ import {
 import CommandPalette from "@/components/CommandPalette.vue";
 import { useAdminStore } from "@/composables/useAdminStore";
 import type { AdminViewKey } from "@/types/admin";
+import AppReleasesView from "@/views/AppReleasesView.vue";
 import ConfigPolicyView from "@/views/ConfigPolicyView.vue";
 import DashboardView from "@/views/DashboardView.vue";
 import GoldenSamplesView from "@/views/GoldenSamplesView.vue";
@@ -62,6 +64,7 @@ const navGroups: NavGroup[] = [
     title: "脚本与验证",
     items: [
       { key: "releases", label: "脚本发布", desc: "发布轨道、Diff 评审、校内灰度与熔断", icon: GitBranch },
+      { key: "app_releases", label: "App 分发", desc: "APK 多源热切（CNB/GitCode/GitHub）、灰度与落地页", icon: Smartphone },
       { key: "sandbox", label: "沙箱调试台", desc: "隔离 Runner 实时试跑与质量分诊断", icon: FlaskConical },
       { key: "golden", label: "黄金用例库", desc: "回归基线覆盖率与核心样本管理", icon: Sparkles }
     ]
@@ -279,6 +282,7 @@ onMounted(() => {
           <DashboardView v-if="store.activeView.value === 'dashboard'" key="dashboard" />
           <RepairIssuesView v-else-if="store.activeView.value === 'repair'" key="repair" />
           <ScriptReleasesView v-else-if="store.activeView.value === 'releases'" key="releases" />
+          <AppReleasesView v-else-if="store.activeView.value === 'app_releases'" key="app_releases" />
           <SandboxPlaygroundView v-else-if="store.activeView.value === 'sandbox'" key="sandbox" />
           <SchoolsView v-else-if="store.activeView.value === 'schools'" key="schools" />
           <GoldenSamplesView v-else-if="store.activeView.value === 'golden'" key="golden" />

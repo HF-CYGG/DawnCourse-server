@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Dawn Course 破晓课表 — 官方下载</title>
+  <style>
+    :root {
+      --bg: #f5f4f0;
+      --surface: #ffffff;
+      --subtle: #efede8;
+      --text: #15171c;
+      --muted: #636874;
+      --border: #e2dfd7;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-soft: #e8effd;
+      --success: #0f766e;
+      --warning-bg: #fff7ed;
+      --warning-border: #fed7aa;
+      --warning-text: #9a3412;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0d10;
+        --surface: #12151b;
+        --subtle: #191d26;
+        --text: #f3f4f6;
+        --muted: #98a1b2;
+        --border: #252b38;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --success: #14b8a6;
+        --warning-bg: rgba(234, 88, 12, 0.14);
+        --warning-border: rgba(234, 88, 12, 0.35);
+        --warning-text: #fdba74;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 40px;
+    }
+    .wx-tip {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 99;
+      background: rgba(11, 13, 16, 0.86);
+      color: #fff;
+      padding: 24px 20px;
+      text-align: right;
+    }
+    .wx-tip.show { display: block; }
+    .wx-tip-box {
+      max-width: 320px;
+      margin-left: auto;
+      background: #171b24;
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 16px;
+      padding: 18px 20px;
+      text-align: left;
+    }
+    .wx-tip-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+    .wx-tip-desc { font-size: 13px; color: #cbd5e1; }
+    .wx-tip-close {
+      margin-top: 12px;
+      border: 1px solid rgba(255,255,255,0.22);
+      background: transparent;
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .wrap { width: 100%; max-width: 560px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      overflow: hidden;
+    }
+    .hero {
+      padding: 28px 24px 22px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .logo {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      background: var(--text);
+      color: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .pill {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--subtle);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .pill.accent { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .section { padding: 20px 24px; border-bottom: 1px solid var(--border); }
+    .section:last-child { border-bottom: none; }
+    .btn-main {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      text-decoration: none;
+      font-size: 15px;
+      font-weight: 700;
+      transition: background 0.15s;
+    }
+    .btn-main:hover { background: var(--accent-hover); }
+    .hint {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .warn-bar {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--warning-bg);
+      border: 1px solid var(--warning-border);
+      color: var(--warning-text);
+      font-size: 12px;
+    }
+    .warn-bar.show { display: block; }
+    .section-title { font-size: 13px; font-weight: 700; margin-bottom: 10px; }
+    .mirror-list { display: flex; flex-direction: column; gap: 8px; }
+    .mirror-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--subtle);
+      text-decoration: none;
+      color: var(--text);
+      font-size: 13px;
+    }
+    .mirror-item:hover { border-color: var(--accent); }
+    .mirror-tag {
+      font-size: 11px;
+      color: var(--accent);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .changelog {
+      white-space: pre-wrap;
+      font-size: 13px;
+      color: var(--muted);
+      background: var(--subtle);
+      padding: 12px 14px;
+      border-radius: 10px;
+    }
+    .sha-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--subtle);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .footer {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <!-- 微信/QQ 内置浏览器引导遮罩 -->
+  <div id="wxTip" class="wx-tip" role="dialog" aria-modal="true">
+    <div class="wx-tip-box">
+      <div class="wx-tip-title">请点击右上角「···」</div>
+      <div class="wx-tip-desc">微信 / QQ 内置浏览器会拦截安装包下载，请选择「在默认浏览器中打开」即可高速下载安装。</div>
+      <button type="button" class="wx-tip-close" id="wxTipClose">我知道了，先查看页面</button>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <article class="card">
+      <header class="hero">
+        <div class="brand">
+          <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 16h16" />
+              <path d="M7 16a5 5 0 0 1 10 0" />
+              <path d="M12 5v3" />
+              <path d="M6.5 8.5l1.8 1.8" />
+              <path d="M17.5 8.5l-1.8 1.8" />
+            </svg>
+          </div>
+          <div>
+            <h1 class="title">Dawn Course 破晓课表</h1>
+            <p class="subtitle">简洁无广告的高校课程表 · Android 官方分发页</p>
+          </div>
+        </div>
+        <div class="meta-row" id="metaRow">
+          <span class="pill accent" id="verPill">正在获取最新版本…</span>
+          <span class="pill" id="datePill">--</span>
+          <span class="pill" id="sizePill">--</span>
+        </div>
+      </header>
+
+      <section class="section">
+        <div id="inAppWarn" class="warn-bar">
+          检测到当前处于微信 / QQ 内置浏览器，点击下载可能被拦截，建议点右上角菜单在系统浏览器中打开。
+        </div>
+        <a id="primaryBtn" class="btn-main" href="#" rel="noreferrer">
+          <span>正在加载高速下载线路…</span>
+        </a>
+        <p class="hint" id="recommendHint">优先匹配国内高速直链（CNB / GitCode），免登录直接下载</p>
+      </section>
+
+      <section class="section">
+        <div class="section-title">多线路高速直链（如主线路较慢可随时切换）</div>
+        <div class="mirror-list" id="mirrorList">
+          <div class="hint">正在加载可用镜像…</div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-title" id="releaseTitle">更新说明</div>
+        <div class="changelog" id="changelog">正在加载更新日志…</div>
+      </section>
+
+      <section class="section">
+        <div class="section-title">安装包 SHA-256 完整性校验</div>
+        <div class="sha-box">
+          <span id="shaText">--</span>
+          <button type="button" class="copy-btn" id="copyShaBtn">复制</button>
+        </div>
+      </section>
+    </article>
+
+    <footer class="footer">
+      安装前请勿卸载旧版本，覆盖安装即可完整保留课表数据。
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const ua = navigator.userAgent || "";
+      const isInAppBrowser = /MicroMessenger|QQ\/|Weibo/i.test(ua);
+      if (isInAppBrowser) {
+        document.getElementById("wxTip").classList.add("show");
+        document.getElementById("inAppWarn").classList.add("show");
+      }
+      document.getElementById("wxTipClose").addEventListener("click", function () {
+        document.getElementById("wxTip").classList.remove("show");
+      });
+
+      function formatMB(bytes) {
+        if (!bytes || bytes <= 0) return "";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+      }
+
+      async function fetchVersionMetadata() {
+        const endpoints = ["/api/v1/app/update/check?channel=stable", "/version.json"];
+        for (const ep of endpoints) {
+          try {
+            const res = await fetch(ep, { cache: "no-store" });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && data.versionName && (data.downloadUrl || (data.mirrors && data.mirrors.length))) {
+                return data;
+              }
+            }
+          } catch (_) {
+            // 依次回退静态兜底
+          }
+        }
+        throw new Error("暂时无法获取版本信息，请稍后刷新页面重试。");
+      }
+
+      function render(data) {
+        const arm64 = data.abiPackages && data.abiPackages["arm64-v8a"];
+        const isLikelyAndroidArm64 = /Android/i.test(ua) && !/x86|i686/i.test(ua);
+        const preferredPkg = isLikelyAndroidArm64 && arm64 && arm64.mirrors && arm64.mirrors.length ? arm64 : null;
+
+        const universalMirrors = Array.isArray(data.mirrors) && data.mirrors.length
+          ? data.mirrors
+          : [{ label: "官方主线路", url: data.downloadUrl, provider: "primary" }];
+        const activeMirrors = preferredPkg ? preferredPkg.mirrors : universalMirrors;
+        const primary = activeMirrors[0] || universalMirrors[0];
+        const activeSha = (preferredPkg && preferredPkg.sha256) || data.sha256 || "--";
+        const activeSize = (preferredPkg && preferredPkg.fileSize) || data.fileSize || 0;
+
+        document.getElementById("verPill").textContent = data.versionName + " (#" + data.versionCode + ")";
+        document.getElementById("datePill").textContent = data.date || "最新版";
+        document.getElementById("sizePill").textContent = activeSize ? formatMB(activeSize) : (preferredPkg ? "arm64 专包" : "通用安装包");
+
+        const primaryBtn = document.getElementById("primaryBtn");
+        primaryBtn.href = primary.url;
+        primaryBtn.textContent = "立即下载" + (preferredPkg ? "（arm64 轻量高速版）" : "（Android 通用版）");
+
+        document.getElementById("recommendHint").textContent =
+          "当前推荐线路：" + (primary.label || "国内高速") + (preferredPkg ? " · 若旧设备安装提示架构不兼容请选下方通用版" : "");
+
+        document.getElementById("releaseTitle").textContent = data.title || "更新说明";
+        document.getElementById("changelog").textContent = data.updateContent || "常规优化与稳定性提升";
+        document.getElementById("shaText").textContent = activeSha;
+
+        const listEl = document.getElementById("mirrorList");
+        listEl.innerHTML = "";
+        activeMirrors.forEach(function (mirror, idx) {
+          const a = document.createElement("a");
+          a.className = "mirror-item";
+          a.href = mirror.url;
+          a.rel = "noreferrer";
+          const left = document.createElement("span");
+          left.textContent = (idx + 1) + ". " + (mirror.label || "备用线路") + (preferredPkg ? " (arm64-v8a)" : " (通用版)");
+          const right = document.createElement("span");
+          right.className = "mirror-tag";
+          right.textContent = idx === 0 ? "推荐高速" : "点击下载";
+          a.appendChild(left);
+          a.appendChild(right);
+          listEl.appendChild(a);
+        });
+
+        // 若主推为 arm64 专包，底部额外提供通用版备用直链防止极少数 32 位旧设备无法安装
+        if (preferredPkg && universalMirrors.length) {
+          const a = document.createElement("a");
+          a.className = "mirror-item";
+          a.href = universalMirrors[0].url;
+          a.rel = "noreferrer";
+          const left = document.createElement("span");
+          left.textContent = "全架构通用版（兼容 32 位老旧设备 / 模拟器）";
+          const right = document.createElement("span");
+          right.className = "mirror-tag";
+          right.textContent = data.fileSize ? formatMB(data.fileSize) : "Universal";
+          a.appendChild(left);
+          a.appendChild(right);
+          listEl.appendChild(a);
+        }
+
+        document.getElementById("copyShaBtn").addEventListener("click", function () {
+          if (navigator.clipboard && activeSha !== "--") {
+            navigator.clipboard.writeText(activeSha).then(function () {
+              document.getElementById("copyShaBtn").textContent = "已复制";
+              setTimeout(function () {
+                document.getElementById("copyShaBtn").textContent = "复制";
+              }, 1600);
+            });
+          }
+        });
+      }
+
+      fetchVersionMetadata().then(render).catch(function (err) {
+        document.getElementById("verPill").textContent = "加载失败";
+        document.getElementById("primaryBtn").textContent = "点击刷新重试";
+        document.getElementById("primaryBtn").href = "javascript:location.reload()";
+        document.getElementById("changelog").textContent = err.message;
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -23,6 +23,16 @@ import {
   runGoldenSuiteForRelease,
   runSandboxPlayground
 } from "./adminOpsService.js";
+import {
+  buildClientUpdatePayload,
+  listAppReleases,
+  pauseAppRelease,
+  probeMirrorEndpoint,
+  publishAppRelease,
+  updateAppReleaseMirrors,
+  upsertAppRelease,
+  type AppReleaseUpsertInput
+} from "./appReleaseService.js";
 import { runAutoRollbackSweep } from "./autoRollbackGuard.js";
 import { query, withTx } from "./db.js";
 import { publishAdminEvent, subscribeAdminEvents, type AdminBroadcastEvent } from "./eventBus.js";
@@ -1232,6 +1242,120 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
     const limit = Math.max(1, Math.min(20000, Number(q.limit || 1000)));
     const payload = await loadRuntimeLogsPayload(source, limit);
     return apiOk(payload);
+  });
+
+  // --- App APK 分发、灰度放量与多镜像线路热切管理 ---
+  app.get("/api/v1/admin/app-releases", { preHandler: viewerRequired }, async (request) => {
+    const q = (request.query || {}) as Record<string, string | undefined>;
+    const list = await listAppReleases(q.channel);
+    const activeStable = list.find((item) => item.channel === "stable" && item.status === "active") || null;
+    const canaryStable = list.find((item) => item.channel === "stable" && item.status === "canary") || null;
+    const activeBeta = list.find((item) => item.channel === "beta" && (item.status === "active" || item.status === "canary")) || null;
+    return apiOk({
+      list,
+      summary: {
+        total: list.length,
+        activeStableVersion: activeStable?.versionName || "",
+        canaryStableVersion: canaryStable ? `${canaryStable.versionName} (${canaryStable.rolloutPercent}%)` : "",
+        activeBetaVersion: activeBeta?.versionName || "",
+        staticVersionJsonPath: config.appVersionJsonOutputPath,
+        ciSyncConfigured: Boolean(config.appReleaseSyncToken),
+        downloadPageUrl: config.appDownloadPageUrl
+      },
+      activeStablePayload: activeStable ? buildClientUpdatePayload(activeStable) : null
+    });
+  });
+
+  app.post("/api/v1/admin/app-releases/upsert", { preHandler: operatorRequired }, async (request: AdminRequest, reply) => {
+    const body = (request.body || {}) as AppReleaseUpsertInput;
+    try {
+      const saved = await upsertAppRelease(body, request.adminUser || "admin");
+      pushAdminLog("info", `保存 App 版本 ${saved.versionName} (${saved.channel})`, {
+        source: "app-release",
+        releaseId: saved.releaseId,
+        versionCode: saved.versionCode,
+        status: saved.status
+      });
+      return apiOk({ release: saved, clientPayload: buildClientUpdatePayload(saved) });
+    } catch (error) {
+      return reply.code(400).send(apiError(400, error instanceof Error ? error.message : "保存 App 版本失败"));
+    }
+  });
+
+  app.post("/api/v1/admin/app-releases/:releaseId/publish", { preHandler: operatorRequired }, async (request: AdminRequest, reply) => {
+    const params = (request.params || {}) as Record<string, string>;
+    const body = (request.body || {}) as { stage?: string; rolloutPercent?: number };
+    try {
+      const stage = body.stage === "canary" ? "canary" : "active";
+      const updated = await publishAppRelease(
+        params.releaseId,
+        { stage, rolloutPercent: body.rolloutPercent },
+        request.adminUser || "admin"
+      );
+      pushAdminLog("info", `发布 App 版本 ${updated.versionName} -> ${updated.status} (${updated.rolloutPercent}%)`, {
+        source: "app-release",
+        releaseId: updated.releaseId
+      });
+      return apiOk({ release: updated, clientPayload: buildClientUpdatePayload(updated) });
+    } catch (error) {
+      return reply.code(400).send(apiError(400, error instanceof Error ? error.message : "发布 App 版本失败"));
+    }
+  });
+
+  app.post("/api/v1/admin/app-releases/:releaseId/pause", { preHandler: operatorRequired }, async (request: AdminRequest, reply) => {
+    const params = (request.params || {}) as Record<string, string>;
+    const body = (request.body || {}) as { rollbackPrevious?: boolean };
+    try {
+      const result = await pauseAppRelease(
+        params.releaseId,
+        { rollbackPrevious: body.rollbackPrevious !== false },
+        request.adminUser || "admin"
+      );
+      pushAdminLog("warn", `撤回/暂停 App 版本 ${result.paused.versionName}`, {
+        source: "app-release",
+        releaseId: result.paused.releaseId,
+        restoredVersion: result.restored?.versionName || ""
+      });
+      return apiOk(result);
+    } catch (error) {
+      return reply.code(400).send(apiError(400, error instanceof Error ? error.message : "撤回 App 版本失败"));
+    }
+  });
+
+  app.post("/api/v1/admin/app-releases/:releaseId/mirrors", { preHandler: operatorRequired }, async (request: AdminRequest, reply) => {
+    const params = (request.params || {}) as Record<string, string>;
+    const body = (request.body || {}) as { mirrors?: unknown[] };
+    try {
+      const updated = await updateAppReleaseMirrors(
+        params.releaseId,
+        Array.isArray(body.mirrors) ? body.mirrors : [],
+        request.adminUser || "admin"
+      );
+      pushAdminLog("info", `热切 App 版本 ${updated.versionName} 镜像线路优先级`, {
+        source: "app-release",
+        releaseId: updated.releaseId,
+        primaryMirror: updated.mirrors.find((item) => item.enabled)?.label || ""
+      });
+      return apiOk({ release: updated, clientPayload: buildClientUpdatePayload(updated) });
+    } catch (error) {
+      return reply.code(400).send(apiError(400, error instanceof Error ? error.message : "热切镜像线路失败"));
+    }
+  });
+
+  app.post("/api/v1/admin/app-releases/:releaseId/probe", { preHandler: viewerRequired }, async (request: AdminRequest, reply) => {
+    const params = (request.params || {}) as Record<string, string>;
+    const all = await listAppReleases();
+    const target = all.find((item) => item.releaseId === params.releaseId);
+    if (!target) {
+      return reply.code(404).send(apiError(404, "未找到指定 App 版本"));
+    }
+    const results = await Promise.all(target.mirrors.map((mirror) => probeMirrorEndpoint(mirror)));
+    return apiOk({
+      releaseId: target.releaseId,
+      versionName: target.versionName,
+      probedAt: Date.now(),
+      results
+    });
   });
 }
 

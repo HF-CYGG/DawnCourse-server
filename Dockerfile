@@ -28,7 +28,7 @@ RUN npm run build
 
 FROM ${DOCKER_HUB_MIRROR}/nginx:${NGINX_ALPINE_TAG}
 ARG NPM_REGISTRY=https://registry.npmjs.org/
-RUN apk add --no-cache nodejs npm redis postgresql postgresql-client
+RUN apk add --no-cache nodejs redis postgresql postgresql-client
 WORKDIR /app
 
 COPY ./html /usr/share/nginx/html

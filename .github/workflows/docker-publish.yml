@@ -16,9 +16,6 @@ env:
   GHCR_IMAGE: ghcr.io/hf-cygg/dawncourse-server
   GHCR_USERNAME: ${{ secrets.GHCR_USERNAME || github.actor }}
   GHCR_PASSWORD: ${{ secrets.GHCR_TOKEN || github.token }}
-  DOCKER_HUB_IMAGE: ${{ secrets.DOCKERHUB_NAMESPACE != '' && format('{0}/{1}', secrets.DOCKERHUB_NAMESPACE, 'dawncourse-server') || 'yemiao351/dawncourse' }}
-  DOCKER_HUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_USERNAME || secrets.DOCKER_USERNAME }}
-  DOCKER_HUB_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || secrets.DOCKER_PASSWORD }}
   ALIYUN_REGISTRY: crpi-9gmsq2s17re73ia9.cn-qingdao.personal.cr.aliyuncs.com
   ALIYUN_NAMESPACE: yyh163
   ALIYUN_USERNAME: ${{ secrets.ALIYUN_USERNAME }}
@@ -75,14 +72,6 @@ jobs:
           username: ${{ env.GHCR_USERNAME }}
           password: ${{ env.GHCR_PASSWORD }}
 
-      - name: Log in to Docker Hub
-        if: ${{ env.DOCKER_HUB_USERNAME != '' && env.DOCKER_HUB_PASSWORD != '' }}
-        uses: docker/login-action@v4
-        with:
-          registry: docker.io
-          username: ${{ env.DOCKER_HUB_USERNAME }}
-          password: ${{ env.DOCKER_HUB_PASSWORD }}
-
       - name: Log in to Aliyun ACR
         uses: docker/login-action@v4
         with:
@@ -124,57 +113,25 @@ jobs:
             printf "%s" "${block}"
           }
 
+          # 单次构建并行推送至 GHCR 与阿里云 ACR，避免重复构建与多次导出 GHA 缓存
           {
-            echo "ghcr<<EOF"
+            echo "all<<EOF"
             build_tag_block "${GHCR_IMAGE}" "${unique_suffixes[@]}"
-            echo
-            echo "EOF"
-          } >> "${GITHUB_OUTPUT}"
-
-          if [[ -n "${DOCKER_HUB_USERNAME}" && -n "${DOCKER_HUB_PASSWORD}" && -n "${DOCKER_HUB_IMAGE}" ]]; then
-            {
-              echo "dockerhub<<EOF"
-              build_tag_block "${DOCKER_HUB_IMAGE}" "${unique_suffixes[@]}"
-              echo
-              echo "EOF"
-            } >> "${GITHUB_OUTPUT}"
-          fi
-
-          {
-            echo "aliyun<<EOF"
             build_tag_block "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}" "${unique_suffixes[@]}"
-            echo
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
 
-      - name: Build and push image to GHCR
+      - name: Build and push image (GHCR + Aliyun ACR)
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
-          push: true
-          tags: ${{ steps.tags.outputs.ghcr }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push image to Docker Hub
-        if: ${{ steps.tags.outputs.dockerhub != '' }}
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: ${{ steps.tags.outputs.dockerhub }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push image to Aliyun ACR
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
+          # GitHub Actions 位于海外机房，直连 Docker Hub 拉基础镜像避免绕道国内代理
+          build-args: |
+            DOCKER_HUB_MIRROR=docker.io/library
           push: true
           provenance: false
-          tags: ${{ steps.tags.outputs.aliyun }}
+          sbom: false
+          tags: ${{ steps.tags.outputs.all }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -520,6 +520,9 @@ function normalizeRepairIssueRecord(item) {
     scriptRepairWorkflowDescription: `${pickDefinedValue(info.scriptRepairWorkflowDescription, info.script_repair_workflow_description) || describeScriptRepairWorkflow(workflow)}`,
     failureType: `${pickDefinedValue(info.failureType, info.failure_type) || "unknown"}`,
     autoRepairBlockedReason: `${pickDefinedValue(info.autoRepairBlockedReason, info.auto_repair_blocked_reason) || ""}`,
+    autoRepairState: `${pickDefinedValue(info.autoRepairState, info.auto_repair_state) || "enabled"}`,
+    repairAttemptCount: Number(pickDefinedValue(info.repairAttemptCount, info.repair_attempt_count) || 0),
+    nextRepairAt: pickDefinedValue(info.nextRepairAt, info.next_repair_at) || null,
     sampleCount: Number(pickDefinedValue(info.sampleCount, info.sample_count) || 0),
     userCount: Number(pickDefinedValue(info.userCount, info.user_count) || 0),
     priority: `${pickDefinedValue(info.priority) || "P2"}`,
@@ -641,6 +644,31 @@ function getAutoRepairBlockedReason(issue) {
   const failureType = (info.failureType || "").toLowerCase();
   if (failureType === "login_or_captcha" || failureType === "non_timetable_page") {
     return "该失败类型不适合自动修脚本";
+  }
+  return "";
+}
+
+/**
+ * 描述自动修复的限流状态。
+ *
+ * 触发是事件驱动的，一个修不好的问题在补上退避与次数上限之后会「安静下来」；
+ * 没有这行提示，管理员只会看到「怎么最近不修了」而找不到原因。
+ */
+function describeAutoRepairThrottle(info) {
+  const state = (info.autoRepairState || "enabled").trim();
+  const attempts = Number(info.repairAttemptCount || 0);
+  if (state === "needs_human") {
+    return attempts > 0
+      ? `自动修复已连续失败 ${attempts} 次并转人工，不再自动触发（可用「立即修复」强制重跑）`
+      : "已转人工处理，不再自动触发（可用「立即修复」强制重跑）";
+  }
+  if (state === "backoff" && info.nextRepairAt) {
+    const next = new Date(info.nextRepairAt);
+    if (!Number.isNaN(next.getTime())) {
+      return next.getTime() > Date.now()
+        ? `已失败 ${attempts} 次，退避至 ${formatTime(info.nextRepairAt)} 后才会再自动触发`
+        : `已失败 ${attempts} 次，退避窗口已过，下次上报即可再触发`;
+    }
   }
   return "";
 }
@@ -2427,59 +2455,70 @@ function renderCards(data) {
       } | 更新 ${formatTime(scriptUsage.updatedAt)}`;
   const cards = [
     {
+      group: "client",
       title: "客户端上报解析成功",
       value: formatCount(appParseSummary.successCount),
       sub: `上报总数 ${formatCount(appParseSummary.totalCount)}`,
       tone: "primary"
     },
     {
+      group: "client",
       title: "客户端上报解析失败",
       value: formatCount(appParseSummary.failureCount),
       sub: `成功率 ${appParseSummary.totalCount > 0 ? ((appParseSummary.successCount / appParseSummary.totalCount) * 100).toFixed(1) : "0.0"}%`,
       tone: "warning"
     },
     {
+      group: "client",
       title: "客户端脚本拉取次数",
       value: formatCount(pullTotal),
       sub: `云端 ${formatCount(pullFromCloud)} | 本地 ${formatCount(pullFromLocal)}`,
       tone: "primary"
     },
     {
+      group: "server",
       title: "总结成功",
       value: formatCount(metrics.summary_success?.count),
       sub: `失败 ${formatCount(metrics.summary_failed?.count)}`
     },
     {
+      group: "server",
       title: "脚本修复成功",
       value: formatCount(metrics.script_success?.count),
       sub: `失败 ${formatCount(metrics.script_failed?.count)}`
     },
     {
+      group: "server",
       title: "学校数量",
       value: formatCount(data.schoolCount),
       sub: "出现过的学校"
     },
     {
+      group: "server",
       title: "队列总量",
       value: formatCount(data.totalQueueLength),
       sub: "待处理任务"
     },
     {
+      group: "server",
       title: "失败记录",
       value: formatCount(data.failureCount),
       sub: "最近 200 条内"
     },
     {
+      group: "model",
       title: "模型1 Token",
       value: formatTokens(summaryUsage.tokenTotal),
       sub: summarySub
     },
     {
+      group: "model",
       title: "模型2 Token",
       value: formatTokens(scriptUsage.tokenTotal),
       sub: scriptSub
     },
     {
+      group: "model",
       title: "模型费用",
       value: formatCost(
         (metrics.parse_success?.costTotal || 0) +
@@ -2493,16 +2532,32 @@ function renderCards(data) {
       sub: `指标更新时间 ${formatTime(latestMetricsAt)}`
     }
   ];
-  summaryCards.innerHTML = cards
-    .map(
-      (card) => `
+  // 总览 KPI 按「客户端解析 / 服务端处理 / 模型用量」三组分区展示，避免一行挤入十余张窄卡。
+  const cardGroups = [
+    { key: "client", label: "客户端解析" },
+    { key: "server", label: "服务端处理" },
+    { key: "model", label: "模型用量" }
+  ];
+  const renderCardItem = (card) => `
           <div class="card ${card.tone || ""}">
             <h3>${card.title}</h3>
             <div class="value">${card.value}</div>
             <div class="sub">${card.sub}</div>
           </div>
-        `
-    )
+        `;
+  summaryCards.innerHTML = cardGroups
+    .map((groupDef) => {
+      const groupCards = cards.filter((card) => card.group === groupDef.key);
+      if (!groupCards.length) return "";
+      return `
+        <div class="card-group">
+          <div class="card-group-title">${groupDef.label}</div>
+          <div class="grid cards">
+            ${groupCards.map(renderCardItem).join("")}
+          </div>
+        </div>
+      `;
+    })
     .join("");
 }
 
@@ -3101,8 +3156,6 @@ function renderScriptCards(list) {
   }
   const cards = [
     { title: "脚本总数", value: formatCount(items.length), sub: "当前脚本输出目录中的脚本数", tone: "primary" },
-    { title: "自动测试链路", value: formatCount(workflowCount.auto_flow), sub: "自动登录 / 跳转 / 识别 / 提取", tone: "primary" },
-    { title: "手动网页抓取", value: formatCount(workflowCount.manual_capture), sub: "固定页面课表解析", tone: "warning" },
     { title: "当前生效", value: formatCount(countByStage.active), sub: "已全量生效", tone: "primary" },
     { title: "灰度发布", value: formatCount(countByStage.canary), sub: "正在逐步放量", tone: "" },
     { title: "待发布", value: formatCount(countByStage.pending), sub: `过期 ${formatCount(pendingMissing)} 个`, tone: "warning" },
@@ -3140,7 +3193,9 @@ function renderScriptsTable(list) {
       const validationStatus = String(item.validationStatus || "pending");
       const validationTone = validationStatus === "passed" ? "success" : validationStatus === "failed" ? "danger" : "warning";
       const activation = item.activation || {};
-      const canPublish = stage === "pending" && validationStatus === "passed";
+      // no_baseline = 沙箱验证通过，但该脚本没有任何黄金用例可做回归。
+      // 允许发布，但下面会额外弹一次确认，并把 acknowledgeNoBaseline 传给后端。
+      const canPublish = stage === "pending" && (validationStatus === "passed" || validationStatus === "no_baseline");
       const canRollback = Boolean(item.rollbackAvailable) && ["active", "canary"].includes(stage);
       const canDisable = ["active", "canary"].includes(stage);
       const scopeText = item.scopeKind === "school"
@@ -3153,22 +3208,40 @@ function renderScriptsTable(list) {
           <td>
             <div class="cell-main">${escapeHtml(item.scriptKey || item.scriptName || "-")}</div>
             <div class="cell-sub">${escapeHtml(releaseId)}</div>
+            <div class="cell-sub">${escapeHtml(scopeText)} · ${escapeHtml(item.category || "-")} / ${escapeHtml(item.targetType || "-")}</div>
           </td>
-          <td>${escapeHtml(scopeText)}<div class="cell-sub">${escapeHtml(item.category || "-")} / ${escapeHtml(item.targetType || "-")}</div></td>
-          <td>v${escapeHtml(v)}<div class="cell-sub">父版本 ${item.parentVersion ? `v${escapeHtml(item.parentVersion)}` : "-"}</div></td>
-          <td>${stageBadge(stage)}<div class="cell-sub">${escapeHtml(item.status || "-")}</div></td>
-          <td><span class="badge ${validationTone}">${escapeHtml(validationStatus)}</span></td>
-          <td>${Number(item.rolloutPercent || 0)}%${stage === "pending" ? `<div><input class="rollout-input" type="number" min="1" max="99" value="10" aria-label="灰度比例"></div>` : ""}</td>
-          <td><div class="cell-main">激活 ${formatCount(activation.activated || 0)}</div><div class="cell-sub">试跑 ${formatCount(activation.trialPassed || 0)} / 隔离 ${formatCount(activation.quarantined || 0)} / 回滚 ${formatCount(activation.rolledBack || 0)}</div></td>
-          <td>${buildInfoLine(formatTime(meta.updatedAt), meta.appliedBy || "-")}</td>
           <td>
-            <div class="actions">
+            <div class="cell-main">v${escapeHtml(v)}</div>
+            <div class="cell-sub">父版本 ${item.parentVersion ? `v${escapeHtml(item.parentVersion)}` : "-"}</div>
+          </td>
+          <td>
+            <div class="cell-badge-line">${stageBadge(stage)}</div>
+            <div class="cell-sub">${escapeHtml(item.status || "-")}</div>
+            <div class="cell-sub">${escapeHtml(formatTime(meta.updatedAt))} · ${escapeHtml(meta.appliedBy || "-")}</div>
+          </td>
+          <td>
+            <span class="badge ${validationTone}">${escapeHtml(validationStatus)}</span>
+            ${validationStatus === "no_baseline" ? `<div class="cell-sub">未经回归验证（无黄金用例）</div>` : ""}
+          </td>
+          <td>
+            <div class="cell-main">${Number(item.rolloutPercent || 0)}%${stage === "pending" ? ` <input class="rollout-input" type="number" min="1" max="99" value="10" aria-label="灰度比例">` : ""}</div>
+            <div class="cell-sub">激活 ${formatCount(activation.activated || 0)} · 试跑 ${formatCount(activation.trialPassed || 0)} / 隔离 ${formatCount(activation.quarantined || 0)} / 回滚 ${formatCount(activation.rolledBack || 0)}</div>
+          </td>
+          <td class="col-actions">
+            <div class="actions row-actions">
               <button class="btn secondary compact" type="button" data-action="view" data-release="${escapeHtml(releaseId)}">详情</button>
-              <button class="btn secondary compact" type="button" data-action="revalidate" data-release="${escapeHtml(releaseId)}" ${stage === "pending" ? "" : "disabled"}>重新验证</button>
-              <button class="btn secondary compact" type="button" data-action="promote-gradual" data-release="${escapeHtml(releaseId)}" ${canPublish ? "" : "disabled"}>灰度</button>
-              <button class="btn compact" type="button" data-action="promote-active" data-release="${escapeHtml(releaseId)}" ${canPublish ? "" : "disabled"}>全量</button>
-              <button class="btn secondary compact" type="button" data-action="rollback" data-release="${escapeHtml(releaseId)}" ${canRollback ? "" : "disabled"}>回滚</button>
-              <button class="btn secondary compact" type="button" data-action="disable" data-release="${escapeHtml(releaseId)}" ${canDisable ? "" : "disabled"}>停用</button>
+              ${canPublish
+                ? `<button class="btn compact" type="button" data-action="promote-active" data-release="${escapeHtml(releaseId)}">全量</button>`
+                : `<button class="btn compact" type="button" data-action="promote-active" data-release="${escapeHtml(releaseId)}" disabled>全量</button>`}
+              <details class="row-menu">
+                <summary aria-label="更多操作">⋯</summary>
+                <div class="row-menu-body">
+                  <button class="btn secondary compact" type="button" data-action="promote-gradual" data-release="${escapeHtml(releaseId)}" ${canPublish ? "" : "disabled"}>灰度</button>
+                  <button class="btn secondary compact" type="button" data-action="revalidate" data-release="${escapeHtml(releaseId)}" ${stage === "pending" ? "" : "disabled"}>重新验证</button>
+                  <button class="btn secondary compact" type="button" data-action="rollback" data-release="${escapeHtml(releaseId)}" ${canRollback ? "" : "disabled"}>回滚</button>
+                  <button class="btn secondary compact" type="button" data-action="disable" data-release="${escapeHtml(releaseId)}" ${canDisable ? "" : "disabled"}>停用</button>
+                </div>
+              </details>
             </div>
           </td>
         </tr>
@@ -3176,7 +3249,7 @@ function renderScriptsTable(list) {
     })
     .join("");
   if (!items.length) {
-    scriptTableBody.innerHTML = `<tr><td colspan="9" class="muted">暂无符合筛选条件的发布轨道</td></tr>`;
+    scriptTableBody.innerHTML = `<tr><td colspan="6" class="muted">暂无符合筛选条件的发布轨道</td></tr>`;
   }
   if (scriptReleaseMeta) scriptReleaseMeta.textContent = `显示 ${items.length} / ${normalized.length} 条 release；一行对应一个 ScriptKey 版本。`;
 }
@@ -3329,16 +3402,24 @@ if (scriptTableBody) {
         showToast("error", "灰度比例无效", "请输入 1–99 的整数");
         return;
       }
+      const noBaseline = String(release.validationStatus || "") === "no_baseline";
       try {
         await withButtonLoading(btn, "发布中...", async () => {
           const confirmed = await confirmReleaseOperation(
             releaseId,
             `确认${modeLabel}`,
-            `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。`,
+            noBaseline
+              ? `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。该候选没有任何黄金用例可做回归验证，只通过了当前问题样本的测试，请确认已人工核对。`
+              : `${release.scriptKey || releaseId} 将切换到 ${rolloutPercent}% 流量。`,
             `确认${modeLabel}`
           );
           if (!confirmed) return;
-          const json = await postWithAuth("/api/v1/admin/scripts/releases", { releaseId, releaseStage, rolloutPercent });
+          const json = await postWithAuth("/api/v1/admin/scripts/releases", {
+            releaseId,
+            releaseStage,
+            rolloutPercent,
+            acknowledgeNoBaseline: noBaseline
+          });
           if (json.code === 200) {
             showToast("info", "发布成功", `${releaseId} -> ${modeLabel}`);
             await loadScriptsPage();
@@ -3397,6 +3478,26 @@ function switchScriptOpsView(view) {
 scriptOpsTabs?.addEventListener("click", (event) => {
   const button = event.target?.closest?.("[data-script-view]");
   if (button) switchScriptOpsView(button.dataset.scriptView || "release");
+});
+
+// 设备激活页内子标签：在「客户端激活 / 脚本解析统计」两张表间切换（仿 switchScriptOpsView）
+function switchActivationView(view) {
+  document.querySelectorAll("[data-activation-view]").forEach((button) => button.classList.toggle("active", button.dataset.activationView === view));
+  document.querySelectorAll("[data-activation-panel]").forEach((panel) => panel.classList.toggle("active", panel.dataset.activationPanel === view));
+}
+document.getElementById("activationTabs")?.addEventListener("click", (event) => {
+  const button = event.target?.closest?.("[data-activation-view]");
+  if (button) switchActivationView(button.dataset.activationView || "activation");
+});
+
+// 修复问题详情页内标签：概览 / 进度 / 时间线 / 日志（仿 switchScriptOpsView）
+function switchRepairDetailTab(view) {
+  document.querySelectorAll("[data-repair-view]").forEach((button) => button.classList.toggle("active", button.dataset.repairView === view));
+  document.querySelectorAll("[data-repair-panel]").forEach((panel) => panel.classList.toggle("active", panel.dataset.repairPanel === view));
+}
+document.getElementById("repairDetailTabs")?.addEventListener("click", (event) => {
+  const button = event.target?.closest?.("[data-repair-view]");
+  if (button) switchRepairDetailTab(button.dataset.repairView || "overview");
 });
 
 function syncUploadFormMode() {
@@ -3616,7 +3717,7 @@ function renderRepairIssuesTable(list) {
   if (!repairIssueTableBody) return;
   const items = (Array.isArray(list) ? list : []).map((item) => normalizeRepairIssueRecord(item));
   if (!items.length) {
-    repairIssueTableBody.innerHTML = `<tr><td colspan="11" class="muted">暂无修复问题</td></tr>`;
+    repairIssueTableBody.innerHTML = `<tr><td colspan="7" class="muted">暂无修复问题</td></tr>`;
     return;
   }
   repairIssueTableBody.innerHTML = items
@@ -3631,33 +3732,31 @@ function renderRepairIssuesTable(list) {
         .join(" | ");
       return `
         <tr class="${selectedClass}" data-issue-row="${encodeURIComponent(issueId)}">
-          <td>${escapeHtml(issueId)}</td>
           <td>
-            <div class="log-main-text">${escapeHtml(item.schoolName || item.schoolId || "-")}</div>
-            <div class="log-sub-text">${escapeHtml(item.schoolId || "-")}</div>
-          </td>
-          <td>${escapeHtml(formatSystemType(item.schoolSystemType || "unknown"))}</td>
-          <td>
-            <div class="log-main-text">${escapeHtml(item.affectedScriptId || "-")}</div>
-            <div class="log-sub-text">v${escapeHtml(item.affectedVersion || 0)} | ${escapeHtml(workflowInfo.label)} | ${escapeHtml(sourceText)}</div>
-          </td>
-          <td>${escapeHtml(item.affectedVersion || 0)}</td>
-          <td>
-            <div class="log-main-text">${escapeHtml(formatFailureType(item.failureType || "unknown"))}</div>
-            <div class="log-sub-text">${escapeHtml(errorText || contextText || "暂无最近错误")}</div>
-          </td>
-          <td>${escapeHtml(item.sampleCount || 0)}</td>
-          <td>${escapeHtml(item.userCount || 0)}</td>
-          <td>${buildRepairStateBadges(item)}</td>
-          <td>
-            <div class="log-main-text">${escapeHtml(formatTime(item.lastSeenAt || item.updatedAt))}</div>
-            <div class="log-sub-text">最近步骤 ${escapeHtml(formatTime(item.lastStepAt || item.updatedAt || 0))}</div>
+            <div class="cell-main">${escapeHtml(issueId)}</div>
+            <div class="cell-sub">${escapeHtml(item.schoolName || item.schoolId || "-")} · ${escapeHtml(item.schoolId || "-")}</div>
           </td>
           <td>
-            <button class="btn secondary compact" type="button" data-action="detail" data-issue="${encodeURIComponent(issueId)}">详情</button>
-            <button class="btn secondary compact" type="button" data-action="row-menu" data-issue="${encodeURIComponent(
-              issueId
-            )}">更多操作</button>
+            <div class="cell-main">${escapeHtml(item.affectedScriptId || "-")}</div>
+            <div class="cell-sub">${escapeHtml(formatSystemType(item.schoolSystemType || "unknown"))} · v${escapeHtml(item.affectedVersion || 0)} · ${escapeHtml(workflowInfo.label)} · ${escapeHtml(sourceText)}</div>
+          </td>
+          <td>
+            <div class="cell-main">${escapeHtml(formatFailureType(item.failureType || "unknown"))}</div>
+            <div class="cell-sub">${escapeHtml(errorText || contextText || "暂无最近错误")}</div>
+          </td>
+          <td><div class="cell-main">${escapeHtml(item.sampleCount || 0)} 样本</div><div class="cell-sub">${escapeHtml(item.userCount || 0)} 用户</div></td>
+          <td><div class="cell-badge-line">${buildRepairStateBadges(item)}</div></td>
+          <td>
+            <div class="cell-main">${escapeHtml(formatTime(item.lastSeenAt || item.updatedAt))}</div>
+            <div class="cell-sub">最近步骤 ${escapeHtml(formatTime(item.lastStepAt || item.updatedAt || 0))}</div>
+          </td>
+          <td class="col-actions">
+            <div class="actions row-actions">
+              <button class="btn secondary compact" type="button" data-action="detail" data-issue="${encodeURIComponent(issueId)}">详情</button>
+              <button class="btn secondary compact" type="button" data-action="row-menu" data-issue="${encodeURIComponent(
+                issueId
+              )}">⋯</button>
+            </div>
           </td>
         </tr>
       `;
@@ -4405,11 +4504,13 @@ function renderRepairProgress(issue, timelineItems) {
     const currentDisplay = buildRepairTraceDisplay(currentEntry);
     const operationalTitle = resolveCurrentOperationalTitle(stage, currentEntry);
     repairIssueProgressStageBadge.textContent = `${operationalTitle} · ${info.status || "open"}`;
-    repairIssueProgressHint.textContent = blockedReason
+    const throttleHint = describeAutoRepairThrottle(info);
+    const baseHint = blockedReason
       ? `进度 ${percent}% · 修复耗时 ${durationText} · 当前动作：${blockedReason}`
       : currentDisplay.title
       ? `进度 ${percent}% · 修复耗时 ${durationText} · 当前动作：${currentDisplay.title}`
       : `进度 ${percent}% · 修复耗时 ${durationText}`;
+    repairIssueProgressHint.textContent = throttleHint ? `${baseHint} · ${throttleHint}` : baseHint;
   }
 
   repairIssueProgressMetrics.innerHTML = [
@@ -4602,6 +4703,9 @@ function renderRepairLogs(data) {
 }
 
 function resetRepairIssueDetail(message = "选择一条修复问题后查看详情。") {
+  // 未选中问题时：隐藏详情主体，展示空状态占位
+  document.getElementById("repairIssueDetailBody")?.classList.add("hidden");
+  document.getElementById("repairIssueEmptyState")?.classList.remove("hidden");
   activeRepairIssueId = "";
   repairIssueDetailCache = null;
   repairIssueTimelineCache = [];
@@ -4652,6 +4756,9 @@ function renderRepairIssueDetailPanels() {
     resetRepairIssueDetail();
     return;
   }
+  // 已选中问题：展示详情主体，隐藏空状态占位
+  document.getElementById("repairIssueEmptyState")?.classList.add("hidden");
+  document.getElementById("repairIssueDetailBody")?.classList.remove("hidden");
   if (repairIssueDetailMeta) {
     repairIssueDetailMeta.textContent = formatRepairIssueMeta(issue);
   }
@@ -4803,6 +4910,7 @@ async function retryRepairIssueFromAdmin(issueId) {
   showToast("info", "已触发重试", "失败样本已重新进入修复队列");
   await loadRepairIssuesPage();
   await loadRepairIssueDetail(issueId);
+  if (result.data?.jobId) pollRepairJob(result.data.jobId, issueId);
 }
 
 async function forceRepairIssueFromAdmin(issueId) {
@@ -4827,9 +4935,73 @@ async function forceRepairIssueFromAdmin(issueId) {
   if (result.code !== 200) {
     throw new Error(result.msg || "立即修复失败");
   }
-  showToast("info", "已触发立即修复", "该修复问题已直接进入修复流水线，并忽略最小样本数限制");
+  const jobId = result.data?.jobId || "";
+  showToast(
+    "info",
+    "已触发立即修复",
+    jobId ? `修复作业 ${jobId} 已入队，进度将实时刷新` : "该修复问题已直接进入修复流水线，并忽略最小样本数限制"
+  );
   await loadRepairIssuesPage();
   await loadRepairIssueDetail(issueId);
+  // 接口现在立即返回 jobId，不再同步等待整条修复链路（此前 nginx 为它单独放宽到 3600s 超时）。
+  // 这里改为轮询作业状态并同步刷新时间线，让管理员能看到逐阶段推进。
+  if (jobId) pollRepairJob(jobId, issueId);
+}
+
+/** 正在轮询的修复作业，避免同一作业被重复轮询。 */
+const activeRepairJobPolls = new Map();
+
+/**
+ * 轮询修复作业直到终态。
+ *
+ * 单次修复可能跑几分钟（多轮生成 + 沙箱验证），因此轮询间隔随时间递增，
+ * 并设置总时长上限，避免页面长期挂着一个永不结束的定时器。
+ */
+function pollRepairJob(jobId, issueId) {
+  if (activeRepairJobPolls.has(jobId)) return;
+  const startedAt = Date.now();
+  const maxDurationMs = 15 * 60 * 1000;
+  let delay = 2000;
+
+  const tick = async () => {
+    try {
+      const res = await fetchWithAuth(`/api/v1/admin/repair/jobs/${encodeURIComponent(jobId)}`);
+      if (res.code !== 200) throw new Error(res.msg || "作业状态查询失败");
+      const job = res.data || {};
+
+      // 只有当前正在查看同一个 issue 时才刷新详情，避免打断管理员已经切走的视图
+      if (activeRepairIssueId === issueId) {
+        await loadRepairIssueDetail(issueId);
+      }
+
+      if (job.done) {
+        activeRepairJobPolls.delete(jobId);
+        if (job.status === "completed") {
+          showToast("success", "修复作业完成", `已产出待审候选，共迭代 ${job.round || 1} 轮`);
+        } else if (job.status === "waiting") {
+          showToast("warning", "修复作业等待中", "样本数未达阈值，作业已挂起");
+        } else {
+          showToast("error", "修复作业失败", job.errorSummary || "详见问题时间线");
+        }
+        await loadRepairIssuesPage();
+        return;
+      }
+
+      if (Date.now() - startedAt > maxDurationMs) {
+        activeRepairJobPolls.delete(jobId);
+        showToast("warning", "已停止跟踪", `作业 ${jobId} 仍在运行，请稍后手动刷新查看结果`);
+        return;
+      }
+
+      delay = Math.min(delay * 1.5, 15000);
+      activeRepairJobPolls.set(jobId, setTimeout(tick, delay));
+    } catch (err) {
+      activeRepairJobPolls.delete(jobId);
+      showToast("error", "作业状态查询失败", err?.message || "网络错误");
+    }
+  };
+
+  activeRepairJobPolls.set(jobId, setTimeout(tick, delay));
 }
 
 async function deleteRepairIssueFromAdmin(issueId) {

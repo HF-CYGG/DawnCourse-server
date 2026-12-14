@@ -1,4 +1,5 @@
 import { query, withTx } from "./db.js";
+import { publishAdminEvent } from "./eventBus.js";
 
 type QueryLike = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[]; rowCount?: number | null }>;
 type TransactionClientLike = { query: QueryLike };
@@ -8,6 +9,12 @@ type WithTransactionLike = <T>(callback: (client: TransactionClientLike) => Prom
 export interface ScriptReleaseAdminDependencies {
   query?: QueryLike;
   withTx?: WithTransactionLike;
+  /** 显式确认「该候选没有回归基线」后仍要发布。仅由管理端二次确认后传入。 */
+  acknowledgeNoBaseline?: boolean;
+  /** 起步阶段校内自动灰度允许 100% 推给该校测试轨道（仅限 school 作用域）。 */
+  allowFullSchoolCanary?: boolean;
+  /** 标记是否由质量门禁自动触发推送。 */
+  autoPublished?: boolean;
 }
 
 /** 发布操作完成后返回给路由层的必要上下文。 */
@@ -33,7 +40,8 @@ export async function publishScriptRelease(
   const normalizedStage = stage === "active" ? "active" : stage === "canary" ? "canary" : "";
   if (!normalizedStage) throw new Error("invalid_release_stage");
   const normalizedPercent = normalizedStage === "active" ? 100 : Number(rolloutPercent);
-  if (normalizedStage === "canary" && (!Number.isInteger(normalizedPercent) || normalizedPercent < 1 || normalizedPercent > 99)) {
+  const maxCanaryPercent = deps.allowFullSchoolCanary ? 100 : 99;
+  if (normalizedStage === "canary" && (!Number.isInteger(normalizedPercent) || normalizedPercent < 1 || normalizedPercent > maxCanaryPercent)) {
     throw new Error("invalid_rollout_percent");
   }
   const releaseResult = await queryFn<any>(
@@ -43,7 +51,15 @@ export async function publishScriptRelease(
   );
   const release = releaseResult.rows[0];
   if (!release) throw new Error("release_not_found");
-  if (String(release.validation_status || "") !== "passed") throw new Error("release_not_validated");
+  // no_baseline 表示「沙箱验证通过，但该脚本没有任何黄金用例可做回归」。
+  // 旧实现把这种情况一律写成 passed，等于把「没验证」伪装成「验证通过」；
+  // 现在如实放行但要求调用方显式确认，管理端会先弹二次确认。
+  const validationStatus = String(release.validation_status || "");
+  if (validationStatus === "no_baseline") {
+    if (!deps.acknowledgeNoBaseline) throw new Error("release_regression_baseline_missing");
+  } else if (validationStatus !== "passed") {
+    throw new Error("release_not_validated");
+  }
   const scriptKey = String(release.script_key || "");
   if (!scriptKey) throw new Error("release_scope_missing");
 
@@ -76,10 +92,21 @@ export async function publishScriptRelease(
        WHERE release_id = $1`,
       [releaseId, normalizedStage, normalizedPercent, actor]
     );
+    if (deps.autoPublished) {
+      await client.query("UPDATE script_releases SET auto_published = true WHERE release_id = $1", [releaseId]);
+    }
     await client.query(
       "INSERT INTO audit_logs(actor, action, target_type, target_id, detail_json) VALUES ($1,'publish_release','script_release',$2,$3::jsonb)",
-      [actor, releaseId, JSON.stringify({ stage: normalizedStage, rolloutPercent: normalizedPercent, scriptKey })]
+      [actor, releaseId, JSON.stringify({ stage: normalizedStage, rolloutPercent: normalizedPercent, scriptKey, autoPublished: Boolean(deps.autoPublished) })]
     );
+  });
+  publishAdminEvent("release.changed", {
+    releaseId,
+    scriptKey,
+    releaseStage: normalizedStage,
+    rolloutPercent: normalizedPercent,
+    actor,
+    autoPublished: Boolean(deps.autoPublished)
   });
   return {
     releaseId,
@@ -142,6 +169,13 @@ export async function rollbackScriptRelease(
       [actor, releaseId, JSON.stringify({ parentReleaseId, scriptKey })]
     );
   });
+  publishAdminEvent("release.changed", {
+    releaseId,
+    scriptKey,
+    releaseStage: "rolled_back",
+    parentReleaseId,
+    actor
+  });
   return {
     releaseId,
     scriptKey,
@@ -179,6 +213,13 @@ export async function disableScriptRelease(
       "INSERT INTO audit_logs(actor, action, target_type, target_id, detail_json) VALUES ($1,'disable_release','script_release',$2,$3::jsonb)",
       [actor, releaseId, JSON.stringify({ reason: normalizedReason, scriptKey: release.script_key || "" })]
     );
+  });
+  publishAdminEvent("release.changed", {
+    releaseId,
+    scriptKey: String(release.script_key || ""),
+    releaseStage: "disabled",
+    reason: normalizedReason,
+    actor
   });
   return {
     releaseId,

@@ -1,0 +1,48 @@
+name: Backend tests
+
+# llm-backend、script-runner 与 Vue 3 admin-web 的联合构建与测试门禁，
+# 被 docker-publish 通过 needs 依赖，确保未经验证的代码不会被打成 latest。
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            llm-backend/package-lock.json
+            admin-web/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: llm-backend
+        run: npm ci
+
+      # npm test 会先跑 tsc 构建，再对 dist/ 执行 node --test，
+      # 因此这一步同时覆盖了类型检查与单元测试。
+      - name: Build and test llm-backend
+        working-directory: llm-backend
+        run: npm test
+
+      - name: Sandbox tests (script-runner)
+        run: node --test script-runner/test/*.test.mjs
+
+      - name: Admin utility tests
+        run: node --test html/admin/admin-auth-utils.test.mjs html/admin/script-release-utils.test.mjs
+
+      - name: Build Vue 3 admin console (admin-web)
+        working-directory: admin-web
+        run: npm ci && npm run build

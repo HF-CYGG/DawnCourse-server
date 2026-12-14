@@ -1,5 +1,5 @@
 import { IssueResolution, PageFingerprintInput, ParserAttemptInput, RepairDomain, TargetType } from "./types.js";
-import { hostFromUrl, normalizeSystemType, parserForSystem, scriptId, sha256 } from "./utils.js";
+import { detectSystemTypeFromFingerprint, hostFromUrl, normalizeSystemType, parserForSystem, scriptId, sha256 } from "./utils.js";
 
 interface ClassifyInput {
   session?: Record<string, unknown>;
@@ -43,11 +43,16 @@ const STAGE_ALIASES: Record<string, string> = {
 export function classifyFailure(input: ClassifyInput): IssueResolution {
   const session = input.session || {};
   const fingerprint = input.pageFingerprint || {};
-  const systemType = normalizeSystemType(String(session.schoolSystemType || ""));
+  const rawSystemType = normalizeSystemType(String(session.schoolSystemType || ""));
   const sourceUrl = String(input.sourceUrl || session.sourceUrl || "");
   const sourceHost = (fingerprint.host || hostFromUrl(sourceUrl)).toLowerCase();
   const sourceUrlText = `${sourceUrl} ${fingerprint.pathPattern || ""}`.toLowerCase();
   const content = (input.sanitizedContent || "").toLowerCase();
+  const detectedFingerprint =
+    rawSystemType === "UNKNOWN"
+      ? detectSystemTypeFromFingerprint({ sourceUrl, pathPattern: fingerprint.pathPattern, content })
+      : { systemType: rawSystemType, evidence: "" };
+  const systemType = rawSystemType !== "UNKNOWN" ? rawSystemType : detectedFingerprint.systemType;
   const attempts = input.attempts || [];
   const attemptSignals = attempts
     .map((attempt) => `${attempt.parserName || ""} ${attempt.failureType || ""} ${attempt.safeErrorCode || ""}`)
@@ -60,9 +65,12 @@ export function classifyFailure(input: ClassifyInput): IssueResolution {
   const explicitStage = normalizeFailureStage(input.failureStage);
 
   const resolution = buildDefaultResolution(input, attemptName);
+  if (detectedFingerprint.evidence) {
+    resolution.evidence.push(detectedFingerprint.evidence);
+  }
   if (explicitStage) {
     resolution.evidence.push(`failureStage=${explicitStage}`);
-    applyExplicitStage(resolution, explicitStage, attemptName);
+    applyExplicitStage(resolution, explicitStage, attemptName, content, Boolean(fingerprint.hasCourseKeyword));
   } else {
     applyHeuristics(resolution, {
       systemType,
@@ -128,7 +136,13 @@ function buildDefaultResolution(input: ClassifyInput, attemptName: string): Muta
   };
 }
 
-function applyExplicitStage(resolution: MutableResolution, stage: string, attemptName: string): void {
+function applyExplicitStage(
+  resolution: MutableResolution,
+  stage: string,
+  attemptName: string,
+  content = "",
+  hasCourseKeyword = false
+): void {
   if (stage === "LOGIN_OR_CAPTCHA") {
     Object.assign(resolution, noRepair("LOGIN_OR_CAPTCHA", "login or captcha page", 0.95));
     return;
@@ -162,6 +176,21 @@ function applyExplicitStage(resolution: MutableResolution, stage: string, attemp
     return;
   }
   if (stage === "CLOUD_PARSE") {
+    // 只有当云端兜底携带了明确包含课表结构的脱敏正文时，才自动升级为可修复的解析器目标；
+    // 无有效课表样本时维持诊断态，不盲目消耗脚本修复模型。
+    if (content && (hasCourseKeyword || looksLikeTimetable(content))) {
+      resolution.evidence.push("cloud_fallback_promoted_to_parser");
+      Object.assign(resolution, {
+        repairDomain: "PARSER_FAILURE",
+        targetType: "parser",
+        category: "parsers",
+        scriptName: attemptName,
+        shouldAutoRepair: true,
+        reason: "cloud fallback failed with timetable sample; promoted to parser repair",
+        confidence: 0.84
+      });
+      return;
+    }
     Object.assign(resolution, {
       repairDomain: "CLOUD_PARSE_FAILURE",
       targetType: "cloud_parse",
@@ -197,12 +226,23 @@ function applyHeuristics(
   }
 ): void {
   const { systemType, sourceHost, sourceUrlText, content, failureText, fingerprint, attemptName } = input;
-  if (fingerprint.hasCaptcha || includesAny(failureText, ["captcha", "验证码", "校验码", "图形码", "verify code"])) {
+  const hasTimetableStructure = Boolean(fingerprint.hasCourseKeyword) || looksLikeTimetable(content);
+  const nonContentFailureText = `${sourceUrlText} ${failureText.slice(0, Math.max(0, failureText.length - Math.min(content.length, 800)))}`;
+  if (fingerprint.hasCaptcha || (!hasTimetableStructure && includesAny(failureText, ["captcha", "验证码", "校验码", "图形码", "verify code"]))) {
     resolution.evidence.push("captcha marker detected");
     Object.assign(resolution, noRepair("LOGIN_OR_CAPTCHA", "login or captcha page", 0.9));
     return;
   }
-  if (fingerprint.hasLoginKeyword || includesAny(failureText, ["login", "未登录", "登录", "账号", "密码", "统一身份认证", "password"])) {
+  // 课表页导航栏常带「退出登录 / 修改密码 / 账号管理」等词，
+  // 只有缺乏课表正文结构（或明确含密码输入框）时才判定为登录页，避免误杀真实课表样本。
+  const hasPasswordInput = /<input[^>]+type=["']?password["']?/i.test(content);
+  if (
+    (!hasTimetableStructure &&
+      (fingerprint.hasLoginKeyword ||
+        hasPasswordInput ||
+        includesAny(failureText, ["login", "未登录", "登录", "账号", "密码", "统一身份认证", "password"]))) ||
+    (!hasTimetableStructure && includesAny(nonContentFailureText, ["login", "未登录"]))
+  ) {
     resolution.evidence.push("login marker detected");
     Object.assign(resolution, noRepair("LOGIN_OR_CAPTCHA", "user needs login", 0.88));
     return;

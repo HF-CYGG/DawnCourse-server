@@ -1,8 +1,10 @@
 #!/bin/sh
-# Bootstrap the bundled Redis, script runner, llm-backend, and nginx.
+# 文件说明：Dawn Course 单容器 All-in-One 启动脚本（内置 PostgreSQL + Redis + script-runner + llm-backend + Nginx）。
+# 兼容 1Panel / Docker 单容器一键升级：自动保留 /data 与 /shared/parsers 持久化卷，
+# 启动前检测 PG 主版本一致性、自动补齐单容器运行期默认路径并刷新脚本签名边车。
 set -eu
 
-mkdir -p /shared/parsers /shared/parsers/metrics /data /run/redis
+mkdir -p /shared/parsers /shared/parsers/metrics /data /data/backups /run/redis
 touch /shared/parsers/llm-backend.log /shared/parsers/nginx_access.log /shared/parsers/nginx_error.log
 
 export POSTGRES_DB="${POSTGRES_DB:-dawn_course}"
@@ -15,8 +17,25 @@ export RUNNER_URL="${RUNNER_URL:-http://127.0.0.1:8090}"
 export DATABASE_URL="${DATABASE_URL:-postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}}"
 export BACKEND_MIRROR_LOG_FILE="${BACKEND_MIRROR_LOG_FILE:-/shared/parsers/llm-backend.log}"
 export SCRIPT_OUTPUT_DIR="${SCRIPT_OUTPUT_DIR:-/shared/parsers}"
+export LEGACY_SCRIPT_OUTPUT_DIRS="${LEGACY_SCRIPT_OUTPUT_DIRS:-/usr/share/nginx/html/scripts/parsers,/usr/share/nginx/html/scripts/js,/usr/share/nginx/html/scripts/runtime}"
+export SCRIPT_HOST_PATH="${SCRIPT_HOST_PATH:-/usr/share/nginx/html/scripts/runtime/script_host.js}"
+export APP_VERSION_JSON_PATH="${APP_VERSION_JSON_PATH:-/shared/parsers/app_version.json}"
+export APP_VERSION_JSON_SEED_PATH="${APP_VERSION_JSON_SEED_PATH:-/usr/share/nginx/html/version.json}"
+export APP_DOWNLOAD_PAGE_URL="${APP_DOWNLOAD_PAGE_URL:-https://yyh163.xyz/download}"
 export LLM_BACKEND_UPSTREAM="${LLM_BACKEND_UPSTREAM:-127.0.0.1:8080}"
 export NGINX_DNS_RESOLVER="${NGINX_DNS_RESOLVER:-127.0.0.11}"
+
+# 单条即修与起步期校内自动灰度策略默认值（可被外部环境变量或后台配置热覆盖）
+export MIN_QUEUE_SIZE="${MIN_QUEUE_SIZE:-1}"
+export REPAIR_DEBOUNCE_MS="${REPAIR_DEBOUNCE_MS:-15000}"
+export AUTO_CANARY_ENABLED="${AUTO_CANARY_ENABLED:-true}"
+export AUTO_CANARY_MIN_SCORE="${AUTO_CANARY_MIN_SCORE:-70}"
+export AUTO_CANARY_ROLLOUT_PERCENT="${AUTO_CANARY_ROLLOUT_PERCENT:-100}"
+export SINGLE_SAMPLE_FORCE_SCHOOL_SCOPE="${SINGLE_SAMPLE_FORCE_SCHOOL_SCOPE:-true}"
+export MAX_DAILY_AUTO_REPAIRS_PER_SCHOOL="${MAX_DAILY_AUTO_REPAIRS_PER_SCHOOL:-5}"
+export AUTO_ROLLBACK_ENABLED="${AUTO_ROLLBACK_ENABLED:-true}"
+export AUTO_ROLLBACK_MIN_EVENTS="${AUTO_ROLLBACK_MIN_EVENTS:-3}"
+export AUTO_ROLLBACK_FAILURE_RATE="${AUTO_ROLLBACK_FAILURE_RATE:-0.5}"
 
 case "$POSTGRES_USER" in
   ""|*[!a-zA-Z0-9_]*)
@@ -36,7 +55,16 @@ start_postgres() {
   mkdir -p "$POSTGRES_DATA_DIR" /run/postgresql
   chown -R postgres:postgres "$POSTGRES_DATA_DIR" /run/postgresql
 
-  if [ ! -s "$POSTGRES_DATA_DIR/PG_VERSION" ]; then
+  # 升级保护：检测现有数据卷 PG_VERSION 与容器内 PostgreSQL 主版本是否一致，防止误启动破坏数据
+  if [ -s "$POSTGRES_DATA_DIR/PG_VERSION" ]; then
+    DATA_PG_MAJOR=$(cat "$POSTGRES_DATA_DIR/PG_VERSION" | tr -d '[:space:]')
+    BIN_PG_MAJOR=$(su postgres -c "postgres -V" | sed -n 's/.* \([0-9][0-9]*\)\..*/\1/p' | head -n 1)
+    if [ -n "$DATA_PG_MAJOR" ] && [ -n "$BIN_PG_MAJOR" ] && [ "$DATA_PG_MAJOR" != "$BIN_PG_MAJOR" ]; then
+      echo "[bootstrap] ERROR: PostgreSQL 主版本不兼容！现有卷 /data/postgres 为 PG ${DATA_PG_MAJOR}，当前镜像为 PG ${BIN_PG_MAJOR}。" >&2
+      echo "[bootstrap] 请勿清空 /data 卷，先使用原镜像导出 pg_dump 备份后再迁移数据，或回滚至匹配 PG ${DATA_PG_MAJOR} 的镜像。" >&2
+      exit 1
+    fi
+  else
     su postgres -c "initdb -D '$POSTGRES_DATA_DIR' --encoding=UTF8 --locale=C"
     printf "\nlisten_addresses = '127.0.0.1'\n" >> "$POSTGRES_DATA_DIR/postgresql.conf"
   fi
@@ -57,13 +85,13 @@ start_postgres() {
 start_postgres
 redis-server --bind 127.0.0.1 --port 6379 --dir /data --appendonly yes --save 60 1 --daemonize yes
 
-(cd /app/script-runner && PORT=8090 node runner.js) &
+(cd /app/script-runner && PORT=8090 SCRIPT_HOST_PATH="${SCRIPT_HOST_PATH}" node runner.js) &
 RUNNER_PID=$!
 
 (cd /app/llm-backend && PORT="${BACKEND_PORT}" node dist/main.js) &
 BACKEND_PID=$!
 
-# Follow only new log lines after startup to avoid replaying old logs on restart.
+# 启动后仅跟踪新增日志行，避免重启容器时重复回放历史大日志
 tail -n 0 -F /shared/parsers/llm-backend.log /shared/parsers/nginx_access.log /shared/parsers/nginx_error.log &
 TAIL_PID=$!
 
@@ -94,10 +122,8 @@ fi
 
 trap stop_all TERM INT
 
-# 无 TLS 部署下，客户端只能走 nginx 的静态 /scripts/<category>/<name>.js 下载路径，
-# 并按「实际下发的原始字节」验签同名 .meta.json。这里对 nginx try_files 真正会命中的
-# 目录重新生成边车，保证持久卷里被 LLM 修复 / 管理端上传覆盖过的脚本也有匹配的签名。
-# 私钥缺失时只告警不阻塞启动（此时客户端继续用 assets 兜底）。
+# 无 TLS 部署下，客户端走 nginx 静态 /scripts/<category>/<name>.js 路径并按原始字节验签同名 .meta.json。
+# 启动时对 nginx try_files 命中的目录刷新边车，保证持久卷里被修复或上传覆盖的脚本都有匹配签名。
 if [ -f /app/scripts/gen-script-meta.mjs ]; then
   if node /app/scripts/gen-script-meta.mjs --fill-stale --quiet \
        --root /usr/share/nginx/html/scripts/js \

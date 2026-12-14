@@ -53,11 +53,48 @@ export function hostFromUrl(value?: string | null): string {
 
 export function normalizeSystemType(value?: string | null): string {
   const raw = (value || "").toLowerCase();
-  if (raw.includes("qiang") || raw.includes("强智")) return "QIANGZHI";
+  if (raw.includes("qiang") || raw.includes("强智") || raw.includes("jsxsd")) return "QIANGZHI";
   if (raw.includes("kingo") || raw.includes("青果")) return "KINGOSOFT";
   if (raw.includes("qidi") || raw.includes("启迪")) return "QIDI";
-  if (raw.includes("zf") || raw.includes("zheng") || raw.includes("正方")) return "ZF";
+  if (raw.includes("shuwei") || raw.includes("树维") || raw.includes("eams")) return "SHUWEI";
+  if (raw.includes("urp") || raw.includes("清元")) return "URP";
+  if (raw.includes("wisedu") || raw.includes("金智")) return "WISEDU";
+  if (raw.includes("zf") || raw.includes("zheng") || raw.includes("正方") || raw.includes("jwglxt")) return "ZF";
   return "UNKNOWN";
+}
+
+/**
+ * 借鉴 campus-edu-mcp 教务厂商路径+脚本指纹表：
+ * 主机名并不可靠，通过 URL 路径特征与页面脚本标记自动识别教务系统类型。
+ */
+export function detectSystemTypeFromFingerprint(input: {
+  sourceUrl?: string;
+  pathPattern?: string;
+  content?: string;
+}): { systemType: string; evidence: string } {
+  const urlText = `${input.sourceUrl || ""} ${input.pathPattern || ""}`.toLowerCase();
+  const bodySnippet = String(input.content || "").slice(0, 6000).toLowerCase();
+  const combined = `${urlText} ${bodySnippet}`;
+
+  if (/\/jsxsd\/|logintoxk|verifycode\.servlet|id=["']timetable["']/.test(combined)) {
+    return { systemType: "QIANGZHI", evidence: "fingerprint:qiangzhi(/jsxsd/)" };
+  }
+  if (/\/jwglxt\/|gnmkdm=n|xskbcx_cxxskbcxindex|index_initmenu/.test(combined)) {
+    return { systemType: "ZF", evidence: "fingerprint:zf(/jwglxt/)" };
+  }
+  if (/\/eams5-student\/|\/eams\/|eams-ui|homeext\.action/.test(combined)) {
+    return { systemType: "SHUWEI", evidence: "fingerprint:shuwei(/eams/)" };
+  }
+  if (/\/jwweb\/|setkingoencrypt|cas\/logon\.action/.test(combined)) {
+    return { systemType: "KINGOSOFT", evidence: "fingerprint:kingosoft(/jwweb/)" };
+  }
+  if (/j_spring_security_check|loginaction\.do|\/student\/courseSelect/i.test(combined)) {
+    return { systemType: "URP", evidence: "fingerprint:urp(loginAction/j_spring)" };
+  }
+  if (/\/authserver\/login|pwddefaultencryptsalt|wisedu/.test(combined)) {
+    return { systemType: "WISEDU", evidence: "fingerprint:wisedu(/authserver/)" };
+  }
+  return { systemType: "UNKNOWN", evidence: "" };
 }
 
 export function parserForSystem(systemType: string): string {
@@ -66,6 +103,14 @@ export function parserForSystem(systemType: string): string {
       return "qiangzhi.js";
     case "KINGOSOFT":
       return "kingosoft.js";
+    case "ZF":
+      return "zhengfang.js";
+    case "SHUWEI":
+      return "shuwei.js";
+    case "URP":
+      return "urp.js";
+    case "WISEDU":
+      return "wisedu.js";
     default:
       return "zhengfang.js";
   }

@@ -1,4 +1,5 @@
 import { query } from "./db.js";
+import { publishAdminEvent } from "./eventBus.js";
 import { RepairStage } from "./types.js";
 
 export async function addIssueEvent(input: {
@@ -27,6 +28,16 @@ export async function addIssueEvent(input: {
       JSON.stringify(input.meta || {})
     ]
   );
+  publishAdminEvent("repair.stage_changed", {
+    issueId: input.issueId,
+    jobId: input.jobId || "",
+    stage: input.stage,
+    level: input.level || "info",
+    message: input.message,
+    actor: input.actor || "system",
+    source: input.source || "repair-orchestrator",
+    durationMs: input.durationMs || 0
+  });
 }
 
 export async function setIssueStage(issueId: string, stage: RepairStage | string, result?: string, error?: string): Promise<void> {
@@ -37,4 +48,10 @@ export async function setIssueStage(issueId: string, stage: RepairStage | string
      WHERE issue_id = $1`,
     [issueId, stage, result || null, error || null]
   );
+  publishAdminEvent("repair.stage_changed", {
+    issueId,
+    stage,
+    result: result || "",
+    error: error || ""
+  });
 }

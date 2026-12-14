@@ -11,6 +11,7 @@ script_verify_public_env.txt
 
 /llm-backend/node_modules/
 /script-runner/node_modules/
+/admin-web/node_modules/
 /llm-backend/dist/
 /data/
 /shared/

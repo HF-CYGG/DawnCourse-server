@@ -59,7 +59,14 @@ test("实际发布的脚本和签名保留原路径与回退，学校目录仅�
     assert.match(route.body, /try_files \$uri =404;/);
     assert.doesNotMatch(route.body, /\/shared\/parsers/);
   }
-  assert.equal(staticRoute("/version.json").selector, "/");
+  const versionRoute = staticRoute("/version.json");
+  assert.equal(versionRoute.selector, "= /version.json");
+  assert.match(versionRoute.body, /disable_symlinks on;/);
+  assert.match(
+    versionRoute.body,
+    /try_files \/shared\/parsers\/app_version\.json \/usr\/share\/nginx\/html\/version\.json =404;/
+  );
+  assert.equal(staticRoute("/download/").selector, "/download/");
 });
 
 test("私有日志与非发布文件即使经公开路径和编码也进入 404 分支", () => {

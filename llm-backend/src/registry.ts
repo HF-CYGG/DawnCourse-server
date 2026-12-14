@@ -861,7 +861,9 @@ function priorityFor(row: ReleaseRow, systemType: string): number {
  * 共享执行契约误判为解析器，导致它被当成课表解析脚本参与 manifest 优先级排序。
  */
 export function categoryFromDir(dir: string): string {
-  const base = path.basename(dir.replace(/[\\/]+$/, "")).toLowerCase();
+  // 统一将 Windows 反斜杠转为 POSIX 斜杠再取目录名，避免 Linux 环境下误把含反斜杠的路径判为 parsers
+  const normalized = dir.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = path.posix.basename(normalized).toLowerCase();
   if (base === "js" || base === "parsers" || base === "runtime") return base;
   return "parsers";
 }

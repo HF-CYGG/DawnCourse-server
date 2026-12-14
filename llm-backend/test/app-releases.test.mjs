@@ -212,6 +212,6 @@ test("静态兜底 version.json 原子落盘可正确读回", () => {
     assert.equal(parsed.mirrors.length, 3);
     assert.ok(parsed.abiPackages["arm64-v8a"]);
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

@@ -961,6 +961,17 @@ function isRetryableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status < 600);
 }
 
+/** 旧记录可能是上游原文，仅允许透出受控的错误码。 */
+export function publicModelErrorCode(value: unknown): string {
+  if (typeof value === "string" && (
+    value === "model_timeout" || value === "model_request_failed" ||
+    (value.length === 8 && /^http_[1-5]\d{2}$/.test(value))
+  )) {
+    return value;
+  }
+  return "model_failed";
+}
+
 const MODEL_MAX_RETRIES = 2;
 
 /**
@@ -1034,7 +1045,6 @@ async function callOpenAiCompatible(
     const json = (await response.json().catch(() => ({}))) as {
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
-      error?: { message?: string };
     };
     const usage = {
       promptTokens: Number(json?.usage?.prompt_tokens || 0),
@@ -1044,19 +1054,18 @@ async function callOpenAiCompatible(
       return {
         ok: false,
         text: "",
-        error: json?.error?.message || `http_${response.status}`,
+        error: `http_${response.status}`,
         retryable: isRetryableStatus(response.status),
         usage
       };
     }
     return { ok: true, text: String(json?.choices?.[0]?.message?.content || ""), retryable: false, usage };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const aborted = error instanceof Error && error.name === "AbortError";
+    const aborted = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     return {
       ok: false,
       text: "",
-      error: aborted ? "model_timeout" : message,
+      error: aborted ? "model_timeout" : "model_request_failed",
       // 超时与网络抖动都值得再试一次
       retryable: true,
       usage: { promptTokens: 0, completionTokens: 0 }

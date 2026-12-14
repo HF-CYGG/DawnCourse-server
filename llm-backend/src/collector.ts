@@ -8,7 +8,7 @@ import { query, withTx } from "./db.js";
 import { publishAdminEvent } from "./eventBus.js";
 import { addIssueEvent, setIssueStage } from "./events.js";
 import { log } from "./log.js";
-import { startRepairJob } from "./repair.js";
+import { publicModelErrorCode, startRepairJob } from "./repair.js";
 import { getRuntimeModelConfig, getRuntimePlatformConfig, ModelRuntimeConfig } from "./runtimeConfig.js";
 import { PageFingerprintInput, ParseReportInput, ParseSessionInput, ParserAttemptInput } from "./types.js";
 import { hostFromUrl, id, limitString, normalizeSystemType, safeJsonParse, sha256 } from "./utils.js";
@@ -284,7 +284,7 @@ export async function registerCollectorRoutes(app: FastifyInstance, deps: Collec
       issueId: issue.issueId,
       taskStore: routeTaskStore,
       cloudTaskStore
-    }).catch((error) => {
+    }).catch(() => {
       const existing = routeTaskStore.get(taskId);
       const failedTask = {
         status: "failed",
@@ -296,11 +296,11 @@ export async function registerCollectorRoutes(app: FastifyInstance, deps: Collec
         createdAt: existing?.createdAt || Date.now(),
         startedAt: existing?.startedAt,
         completedAt: Date.now(),
-        error: error instanceof Error ? error.message : String(error)
+        error: "cloud_parse_failed"
       };
       routeTaskStore.set(taskId, failedTask);
       void cloudTaskStore.update(taskId, failedTask);
-      log.error("cloud parse task failed", { taskId, issueId: issue.issueId, error: String(error) });
+      log.error("cloud parse task failed", { taskId, issueId: issue.issueId, error: "cloud_parse_failed" });
     });
     return apiOk({ taskId, status: "processing", issueId: issue.issueId, importSessionId });
   });
@@ -318,7 +318,7 @@ export async function registerCollectorRoutes(app: FastifyInstance, deps: Collec
     return apiOk({
       status: task.status,
       result: task.result || null,
-      error: task.error || "",
+      error: publicCloudParseError(task.error),
       issueId: task.issueId || "",
       importSessionId: task.importSessionId || "",
       schoolId: task.schoolId || "",
@@ -1180,6 +1180,21 @@ async function callCloudParseProvider(
   };
 }
 
+/** 兼容旧任务轮询，把历史供应商原文收敛为固定失败码。 */
+function publicCloudParseError(value: string | undefined): string {
+  if (!value) return "";
+  const reasons = value.split(" | ", 4);
+  if (reasons.length > 3) return "model_failed";
+  return reasons.map((reason) => {
+    if (reason === "cloud_parse_failed" || reason === "模型调用失败" || reason === "模型输出不可解析" ||
+        reason === "当前 PG 版服务暂未接入 Gemini 兜底解析" ||
+        /^(standard|strict|repair): 模型输出不是合法课程 JSON 数组$/.test(reason)) {
+      return reason;
+    }
+    return publicModelErrorCode(reason);
+  }).join(" | ");
+}
+
 /**
  * 单次调用模型完成兜底解析。
  * 当前 PG 版服务优先兼容 OpenAI 风格接口，若后续需要 Gemini/Responses API 可继续在这里扩展。
@@ -1276,19 +1291,21 @@ async function callOpenAiCompatible(
       }),
       signal: controller.signal
     });
-    const json = await response.json().catch(() => ({}));
     if (!response.ok) {
-      return { ok: false, text: "", error: json?.error?.message || `http_${response.status}` };
+      void response.body?.cancel().catch(() => undefined);
+      return { ok: false, text: "", error: `http_${response.status}` };
     }
+    const json = await response.json().catch(() => ({}));
     return {
       ok: true,
       text: String(json?.choices?.[0]?.message?.content || "")
     };
   } catch (error) {
+    const aborted = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     return {
       ok: false,
       text: "",
-      error: error instanceof Error ? error.message : String(error)
+      error: aborted ? "model_timeout" : "model_request_failed"
     };
   } finally {
     clearTimeout(timer);

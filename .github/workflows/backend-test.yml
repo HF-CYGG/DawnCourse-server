@@ -1,12 +1,12 @@
 name: Backend tests
 
-# llm-backend 的单元测试此前从不在 CI 里跑，docker-publish 也没有任何测试前置，
-# 未经验证的镜像可以直接被推到 GHCR / Docker Hub / 阿里云 ACR 并打上 latest。
-# 这个工作流补上构建与测试门禁，并被 docker-publish 通过 needs 依赖。
+# llm-backend、script-runner 与 Vue 3 admin-web 的联合构建与测试门禁，
+# 被 docker-publish 通过 needs 依赖，确保未经验证的代码不会被打成 latest。
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -23,7 +23,9 @@ jobs:
         with:
           node-version: "20"
           cache: npm
-          cache-dependency-path: llm-backend/package-lock.json
+          cache-dependency-path: |
+            llm-backend/package-lock.json
+            admin-web/package-lock.json
 
       - name: Install backend dependencies
         working-directory: llm-backend
@@ -37,3 +39,10 @@ jobs:
 
       - name: Sandbox tests (script-runner)
         run: node --test script-runner/test/*.test.mjs
+
+      - name: Admin utility tests
+        run: node --test html/admin/admin-auth-utils.test.mjs html/admin/script-release-utils.test.mjs
+
+      - name: Build Vue 3 admin console (admin-web)
+        working-directory: admin-web
+        run: npm ci && npm run build
